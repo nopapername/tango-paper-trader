@@ -2710,3 +2710,57 @@ test('representative 10k trade plus 10k calibration state commits below 8 MiB un
   assert.deepEqual(values[global.Tango.STORAGE_KEY], result.state);
   assert.equal(writes.length, 1);
 });
+
+test('coordinator preserves a fresh DEXSCREENER factual price on an unknown-supply fallback order', async () => {
+  const address = '0xa222222222222222222222222222222222222222';
+  const initial = State.createInitialState({ now: 1 });
+  initial.initialized = true;
+  const settings = State.normalizeSettings({
+    slippageBps: 0, platformFeeBps: 0, chains: { eth: { networkFeeNative: 0 } }
+  });
+  const fallback = global.Tango.Supply.fallbackValuation({
+    chain: 'eth', launchpad: 'Unknown'
+  });
+  const executionNow = 20_000;
+  const persistence = memoryPersistence(initial, settings);
+  const coordinator = StateCoordinator.create({
+    readRaw: persistence.readRaw,
+    writeRaw: persistence.writeRaw,
+    now: () => executionNow
+  });
+  const result = await coordinator.mutate({
+    type: 'EXECUTE_BUY',
+    order: {
+      token: { chain: 'eth', address, symbol: 'DEXNEW' },
+      quote: {
+        ...fallback,
+        chain: 'eth', address,
+        priceUsd: 0.000042,
+        marketCapUsd: fallback.marketCapUsd,
+        totalSupply: fallback.totalSupply,
+        marketCapDivisor: fallback.totalSupply,
+        provisionalSupply: fallback.totalSupply,
+        nativePriceUsd: 2_000,
+        observedAt: executionNow,
+        priceObservedAt: executionNow - 500,
+        originalObservedAt: executionNow - 500,
+        nativePriceObservedAt: executionNow,
+        source: 'DEXSCREENER',
+        priceSource: 'DEXSCREENER',
+        marketCapSource: 'TANGO_FALLBACK',
+        marketCapObservedAt: 0,
+        marketCapObservationId: '',
+        valuationMode: 'PRICE',
+        valuationSource: 'OBSERVED_PRICE',
+        priceProvenance: 'OBSERVED_PRICE',
+        syntheticTokenPrice: false,
+        provisional: false,
+        paperFallback: true
+      },
+      amountNative: 1
+    }
+  });
+  assert.equal(result.trade.observedPriceUsd, 0.000042);
+  assert.equal(result.trade.quoteSource, 'DEXSCREENER');
+  assert.equal(result.trade.syntheticTokenPrice, false);
+});

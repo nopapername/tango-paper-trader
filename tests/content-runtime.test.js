@@ -8892,3 +8892,70 @@ test('review entry stays near the title and uses independent journal UI without 
  assert.equal(seen.editor[0].address,ADDRESS_A);assert.equal(seen.daily,1);assert.equal(loaded.calls.buy,0);assert.equal(loaded.calls.sell,0);
  loaded.api.runtime.calendarOpen=true;const calendar=loaded.api.renderPnlCalendar();assert.match(calendar,/data-action="daily-review"/);assert.match(calendar,/data-action="daily-report"/);assert.match(calendar,/data-action="dashboard-history"/);
 });
+
+test('detail fast-mode buy on a newly opened token reads the verified header before failing on mixed cache', async () => {
+ let verified=false;
+ let loaded;
+ loaded=loadContent({
+  readCurrentToken: async () => {
+   verified=true;
+   return {
+    token:{chain:'eth',address:ADDRESS_A,symbol:'NEWTOK',name:'New Token',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+    quote:detailQuote(4_300,loaded.clock.now)
+   };
+  },
+  readVerifiedCurrentTokenSnapshot: () => verified ? {
+   token:{chain:'eth',address:ADDRESS_A,symbol:'NEWTOK',name:'New Token',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+   quote:detailQuote(4_300,loaded.clock.now)
+  } : null
+ });
+ loaded.api.runtime.settings.fastMode=true;
+ loaded.api.runtime.settings.confirmationEnabled=false;
+ loaded.api.rememberNativePrice('eth',3_000,loaded.clock.now);
+ const mixed={...detailQuote(4_000,loaded.clock.now),priceUsd:.00004,totalSupply:1e9,supplySource:'GMGN_EXACT',source:'GMGN_NETWORK',priceSource:'GMGN_NETWORK',marketCapSource:'GMGN_NETWORK'};
+ loaded.api.runtime.gmgnQuotes.set('eth:'+ADDRESS_A,mixed);
+ loaded.api.runtime.current={token:{chain:'eth',address:ADDRESS_A,symbol:'0x1111…1111',name:'0x1111…1111',metadataVerified:false,metadataSource:''},quote:{}};
+ await loaded.api.buy(1);
+ assert.equal(verified,true);
+ assert.equal(loaded.calls.buy,1);
+ assert.equal(loaded.calls.buyOrders[0].quote.marketCapUsd,4_300);
+ assert.equal(loaded.calls.buyOrders[0].quote.priceUsd,4_300/1e9);
+ assert.equal(loaded.api.runtime.toast.type,'success');
+});
+
+test('rejected detail buy records buy diagnostic and refreshes quotes in background without retrying', async () => {
+ let loaded;
+ loaded=loadContent({
+  readCurrentToken: async () => ({
+   token:{chain:'eth',address:ADDRESS_A,symbol:'BAD',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+   quote:{...detailQuote(4_000,loaded.clock.now),priceUsd:.00004,totalSupply:1e9,supplySource:'GMGN_EXACT'}
+  }),
+  readVerifiedCurrentTokenSnapshot: () => ({
+   token:{chain:'eth',address:ADDRESS_A,symbol:'BAD',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+   quote:{...detailQuote(4_000,loaded.clock.now),priceUsd:.00004,totalSupply:1e9,supplySource:'GMGN_EXACT'}
+  })
+ });
+ loaded.api.runtime.settings.fastMode=true;
+ loaded.api.runtime.settings.confirmationEnabled=false;
+ loaded.api.rememberNativePrice('eth',3_000,loaded.clock.now);
+ const conflict={...detailQuote(4_000,loaded.clock.now),priceUsd:.00004,totalSupply:1e9,supplySource:'GMGN_EXACT'};
+ loaded.api.runtime.gmgnQuotes.set('eth:'+ADDRESS_A,conflict);
+ loaded.api.runtime.current={token:{chain:'eth',address:ADDRESS_A,symbol:'BAD',metadataVerified:true,metadataSource:'GMGN_DETAIL'},quote:conflict};
+ const before=JSON.stringify(loaded.api.runtime.state);
+ await loaded.api.buy(1);
+ await new Promise((resolve)=>setImmediate(resolve));
+ assert.equal(loaded.calls.buy,0);
+ assert.equal(JSON.stringify(loaded.api.runtime.state),before);
+ assert.ok(loaded.messages.some((m)=>m.type==='TANGO_GET_TOKEN_QUOTE'));
+ assert.equal(JSON.parse(loaded.host.getAttribute('data-tango-buy-rejection')).stage,'buy-commit:invalidQuote');
+});
+
+test('low-MC compact display rounding passes coherence while real divergence still rejects', () => {
+ const loaded=loadContent(),now=loaded.clock.now;
+ const token={chain:'eth',address:ADDRESS_A,symbol:'LOWMC',metadataVerified:true,metadataSource:'GMGN_DETAIL'};
+ const rounded={chain:'eth',address:ADDRESS_A,priceUsd:.00000329,marketCapUsd:3_200,totalSupply:1e9,supplySource:'GMGN_EXACT',totalSupplySource:'GMGN_EXACT',totalSupplyObservationSource:'GMGN',source:'GMGN',priceSource:'GMGN',marketCapSource:'GMGN',observedAt:now,priceObservedAt:now,marketCapObservedAt:now,totalSupplyObservedAt:now,nativePriceUsd:3_000,nativePriceObservedAt:now};
+ const resolved=loaded.api.resolvePaperTradeQuote(token,rounded);
+ assert.ok(resolved);
+ assert.equal(resolved.priceUsd,.00000329);
+ assert.equal(loaded.api.resolvePaperTradeQuote(token,{...rounded,priceUsd:.0000035}),null);
+});

@@ -463,13 +463,21 @@
     const marketCapObservedAt = quote?.marketCapObservedAt ?? quote?.originalObservedAt ?? observedAt;
     const marketCapFresh = Number.isSafeInteger(marketCapObservedAt) && marketCapObservedAt > 0
       && clock - marketCapObservedAt <= maxAge && marketCapObservedAt - clock <= MAX_FUTURE_SKEW_MS;
+    const exactValuationTolerance = (marketCapUsd) => {
+      const mc = Number(marketCapUsd || 0);
+      if (!(mc > 0)) return 0;
+      let step = 0;
+      if (mc >= 1_000 && mc < 10_000 && mc % 100 === 0) step = 100;
+      else if (mc >= 1_000_000 && mc < 10_000_000 && mc % 100_000 === 0) step = 100_000;
+      return Math.max(mc * 0.02, Math.min(step, mc * 0.045));
+    };
     const exactValuationConflict = usesFactualPrice && coherenceSupply?.source === 'GMGN_EXACT'
       && marketCapFresh
       && positiveFinite(quote?.marketCapUsd)
       && (factualMarketCapSource === 'GMGN' || factualMarketCapSource.startsWith('GMGN_')
         || factualMarketCapSource === 'DEXSCREENER')
       && Math.abs(Number(quote.priceUsd) * Number(coherenceSupply.totalSupply)
-        - Number(quote.marketCapUsd)) > Number(quote.marketCapUsd) * .02;
+        - Number(quote.marketCapUsd)) > exactValuationTolerance(quote.marketCapUsd);
     const observationTimes = [observedAt, nativePriceObservedAt, factualObservedAt];
     const missingCalibrationDimension = quote?.provisional === true
       && quote?.syntheticTokenPrice !== true

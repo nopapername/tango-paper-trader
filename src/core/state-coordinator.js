@@ -226,7 +226,7 @@
       && quote?.valuationSource === 'OBSERVED_PRICE'
       && quote?.priceProvenance === 'OBSERVED_PRICE'
       && declaredSupply === 'UNKNOWN_FALLBACK'
-      && ['GMGN', 'GMGN_TRENCH', 'GMGN_DETAIL', 'GMGN_NETWORK'].includes(quoteSource)
+      && ['GMGN', 'GMGN_TRENCH', 'GMGN_DETAIL', 'GMGN_NETWORK', 'DEXSCREENER'].includes(quoteSource)
       && quotePriceSource === quoteSource
       && String(quote?.marketCapSource || '').toUpperCase() === 'TANGO_FALLBACK'
       && Number(quote?.marketCapObservedAt || 0) === 0

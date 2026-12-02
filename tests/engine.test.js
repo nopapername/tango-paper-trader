@@ -3177,3 +3177,10 @@ test('adding a placeholder quote cannot re-arm initial-price calibration on an e
   assert.deepEqual(current,before,'rejecting a placeholder addition must not mutate the account');
  }
 });
+
+test('validateQuote allows 1-decimal compact low-MC display rounding while rejecting real conflicts', () => {
+ const base={chain:'eth',address:ethToken.address,totalSupply:1e9,supplySource:'GMGN_EXACT',source:'GMGN',priceSource:'GMGN',marketCapSource:'GMGN',valuationMode:'PRICE',priceProvenance:'OBSERVED_PRICE',nativePriceUsd:3_000,observedAt:10_000,priceObservedAt:10_000,marketCapObservedAt:10_000,nativePriceObservedAt:10_000};
+ assert.deepEqual(Engine.validateQuote({...base,priceUsd:.00000329,marketCapUsd:3_200},10_000,15_000,ethToken),{ok:true});
+ assert.deepEqual(Engine.validateQuote({...base,priceUsd:.0000035,marketCapUsd:3_200},10_000,15_000,ethToken),{ok:false,reason:'invalidQuote'});
+ assert.deepEqual(Engine.validateQuote({...base,priceUsd:.000026806341,marketCapUsd:28_300},10_000,15_000,ethToken),{ok:false,reason:'invalidQuote'});
+});

@@ -25,6 +25,16 @@
 - 最近在线验收覆盖BSC/SOL和组合战壕、持仓抽屉、已有持仓估值与历史买卖点、盈亏日报原生币/USD、复盘草稿、面板折叠和预设编辑取消。最后一轮未新增成交，未重新验收扩展内部面板和实际扬声器音效。不要声称六链已在本轮重新完成连续交易。
 - 未发现已确认、尚待修复的新缺陷；此结论仅限已完成范围，未来GMGN改版、网络或行情缺失需重新验证。
 
+## 未发布本地修复（待真机验收）
+
+- 修复点击新标后快速买入反复提示“无法获得实时价格”（`invalidQuote`）的链路问题：
+  - `src/content/content.js`：`buy()` 在详情页首次解析不到有效报价时（包含 `fastMode`）补齐 `entryDetailNeedsRead` -> `readEntryDetailContext`，再通过 `resolveCommitPaperTradeQuote` 读取已验证实时 DOM 头部报价；`resolveCommitPaperTradeQuote` 在 `position` 为空时保留 `persistedQuoteContext`；新增 `recoverRejectedBuyQuote`，在 `buy()`/`commitBuy()` 因报价异常被拒时记录 `data-tango-buy-rejection` 并触发后台静默刷新（不自动重试下单）。
+  - `src/content/content.js`、`src/core/engine.js`：为 `$1.0K–$9.9K` / `$1.0M–$9.9M` 一位小数紧凑展示市值增加显示取整容差（上限 4.5%），避免真实 `$3,290` 显示为 `$3.2K` 时被误判冲突；非紧凑显示与跨源矛盾（如 `$28.3K` 5.6% 差异、Chunkee 混合报价）仍严格拒绝。
+  - `src/core/state-coordinator.js`、`src/core/state.js`：未知供应量新标的事实报价回退白名单补充 `DEXSCREENER`。
+- 新增 5 项回归测试（`tests/content-runtime.test.js`、`tests/engine.test.js`、`tests/state-coordinator.test.js`）。
+- 本地验证：`npm test` 通过 **1,369** 项 Node 单元/集成测试；14 项依赖本机无头 Chrome 的浏览器 DOM 测试因当前沙箱禁止启动 Chrome（`EPERM`）未能运行。`npm run check` 与 `npm run build` 均通过（产物位于 `dist/tango-paper-trader`）。
+- 待办：在 Chrome 中重新加载 `dist/tango-paper-trader`，实测 GMGN 点击新标后快速买入/卖出，并在可启动本机 Chrome 的终端运行一次完整 `npm test` 补验 14 项浏览器测试。
+
 ## 继续工作的位置
 
 仓库根目录现在就是完整开发工作区；不要再依赖旧电脑Temp路径。性能测试引用的两份历史源码已纳入 `tests/fixtures`。浏览器DOM回归需要本机Chrome/Chromium；非标准位置使用 `CHROME_PATH`。
