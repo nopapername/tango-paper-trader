@@ -491,7 +491,7 @@
       && trade?.syntheticTokenPrice === false
       && trade?.valuationMode === 'PRICE'
       && trade?.priceProvenance === 'OBSERVED_PRICE'
-      && ['GMGN', 'GMGN_TRENCH', 'GMGN_DETAIL', 'GMGN_NETWORK'].includes(
+      && ['GMGN', 'GMGN_TRENCH', 'GMGN_DETAIL', 'GMGN_NETWORK', 'DEXSCREENER'].includes(
         String(trade?.quoteSource || '').toUpperCase()
       )
       && Number.isSafeInteger(trade?.quoteObservedAtOriginal)

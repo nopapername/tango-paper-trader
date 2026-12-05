@@ -8892,3 +8892,207 @@ test('review entry stays near the title and uses independent journal UI without 
  assert.equal(seen.editor[0].address,ADDRESS_A);assert.equal(seen.daily,1);assert.equal(loaded.calls.buy,0);assert.equal(loaded.calls.sell,0);
  loaded.api.runtime.calendarOpen=true;const calendar=loaded.api.renderPnlCalendar();assert.match(calendar,/data-action="daily-review"/);assert.match(calendar,/data-action="daily-report"/);assert.match(calendar,/data-action="dashboard-history"/);
 });
+
+test('detail fast-mode buy on a newly opened token reads the verified header before failing on mixed cache', async () => {
+ let verified=false;
+ let loaded;
+ loaded=loadContent({
+  readCurrentToken: async () => {
+   verified=true;
+   return {
+    token:{chain:'eth',address:ADDRESS_A,symbol:'NEWTOK',name:'New Token',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+    quote:detailQuote(4_300,loaded.clock.now)
+   };
+  },
+  readVerifiedCurrentTokenSnapshot: () => verified ? {
+   token:{chain:'eth',address:ADDRESS_A,symbol:'NEWTOK',name:'New Token',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+   quote:detailQuote(4_300,loaded.clock.now)
+  } : null
+ });
+ loaded.api.runtime.settings.fastMode=true;
+ loaded.api.runtime.settings.confirmationEnabled=false;
+ loaded.api.rememberNativePrice('eth',3_000,loaded.clock.now);
+ const mixed={...detailQuote(4_000,loaded.clock.now),priceUsd:.00004,totalSupply:1e9,supplySource:'GMGN_EXACT',source:'GMGN_NETWORK',priceSource:'GMGN_NETWORK',marketCapSource:'GMGN_NETWORK'};
+ loaded.api.runtime.gmgnQuotes.set('eth:'+ADDRESS_A,mixed);
+ loaded.api.runtime.current={token:{chain:'eth',address:ADDRESS_A,symbol:'0x1111…1111',name:'0x1111…1111',metadataVerified:false,metadataSource:''},quote:{}};
+ await loaded.api.buy(1);
+ assert.equal(verified,true);
+ assert.equal(loaded.calls.buy,1);
+ assert.equal(loaded.calls.buyOrders[0].quote.marketCapUsd,4_300);
+ assert.equal(loaded.calls.buyOrders[0].quote.priceUsd,4_300/1e9);
+ assert.equal(loaded.api.runtime.toast.type,'success');
+});
+
+test('rejected detail buy records buy diagnostic and refreshes quotes in background without retrying', async () => {
+ let loaded;
+ loaded=loadContent({
+  readCurrentToken: async () => ({
+   token:{chain:'eth',address:ADDRESS_A,symbol:'BAD',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+   quote:{...detailQuote(4_000,loaded.clock.now),priceUsd:.00004,totalSupply:1e9,supplySource:'GMGN_EXACT'}
+  }),
+  readVerifiedCurrentTokenSnapshot: () => ({
+   token:{chain:'eth',address:ADDRESS_A,symbol:'BAD',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+   quote:{...detailQuote(4_000,loaded.clock.now),priceUsd:.00004,totalSupply:1e9,supplySource:'GMGN_EXACT'}
+  })
+ });
+ loaded.api.runtime.settings.fastMode=true;
+ loaded.api.runtime.settings.confirmationEnabled=false;
+ loaded.api.rememberNativePrice('eth',3_000,loaded.clock.now);
+ const conflict={...detailQuote(4_000,loaded.clock.now),priceUsd:.00004,totalSupply:1e9,supplySource:'GMGN_EXACT'};
+ loaded.api.runtime.gmgnQuotes.set('eth:'+ADDRESS_A,conflict);
+ loaded.api.runtime.current={token:{chain:'eth',address:ADDRESS_A,symbol:'BAD',metadataVerified:true,metadataSource:'GMGN_DETAIL'},quote:conflict};
+ const before=JSON.stringify(loaded.api.runtime.state);
+ await loaded.api.buy(1);
+ await new Promise((resolve)=>setImmediate(resolve));
+ assert.equal(loaded.calls.buy,0);
+ assert.equal(JSON.stringify(loaded.api.runtime.state),before);
+ assert.ok(loaded.messages.some((m)=>m.type==='TANGO_GET_TOKEN_QUOTE'));
+ assert.equal(JSON.parse(loaded.host.getAttribute('data-tango-buy-rejection')).stage,'buy-commit:invalidQuote');
+});
+
+test('exact-supply coherence keeps strict 2 percent bound for exact network and low-MC quotes', () => {
+ const loaded=loadContent(),now=loaded.clock.now;
+ const token={chain:'eth',address:ADDRESS_A,symbol:'LOWMC',metadataVerified:true,metadataSource:'GMGN_DETAIL'};
+ const base={chain:'eth',address:ADDRESS_A,marketCapUsd:3_200,totalSupply:1e9,supplySource:'GMGN_EXACT',totalSupplySource:'GMGN_EXACT',totalSupplyObservationSource:'GMGN_NETWORK',source:'GMGN_NETWORK',priceSource:'GMGN_NETWORK',marketCapSource:'GMGN_NETWORK',observedAt:now,priceObservedAt:now,marketCapObservedAt:now,totalSupplyObservedAt:now,nativePriceUsd:3_000,nativePriceObservedAt:now};
+ const withinBound=loaded.api.resolvePaperTradeQuote(token,{...base,priceUsd:.00000325});
+ assert.ok(withinBound);
+ assert.equal(withinBound.priceUsd,.00000325);
+ assert.equal(loaded.api.resolvePaperTradeQuote(token,{...base,priceUsd:.00000329}),null);
+});
+
+test('live DOM price without DOM market cap overrides an older GMGN_NETWORK market cap cache on buy', async () => {
+ const bscAddress='0x51c260e2cd8c18c35a9e0ef7a60056c45ad17777';
+ let loaded;
+ loaded=loadContent({
+  href:`https://gmgn.ai/bsc/token/${bscAddress}`,
+  readVerifiedCurrentTokenSnapshot: () => ({
+   token:{chain:'bsc',address:bscAddress,symbol:'NEWBSC',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+   quote:{
+    chain:'bsc',address:bscAddress,priceUsd:.000076,marketCapUsd:0,totalSupply:0,
+    source:'GMGN',priceSource:'GMGN',marketCapSource:'',
+    observedAt:loaded.clock.now,priceObservedAt:loaded.clock.now,marketCapObservedAt:0,
+    valuationMode:'PRICE',priceProvenance:'OBSERVED_PRICE'
+   }
+  })
+ });
+ loaded.api.runtime.settings.fastMode=true;
+ loaded.api.runtime.settings.confirmationEnabled=false;
+ loaded.api.rememberNativePrice('bsc',568.74,loaded.clock.now);
+ const olderNetworkAt=loaded.clock.now-13_341;
+ loaded.api.runtime.gmgnQuotes.set('bsc:'+bscAddress,{
+  chain:'bsc',address:bscAddress,priceUsd:.000066944057,marketCapUsd:66944.057,totalSupply:1e9,
+  totalSupplySource:'GMGN_NETWORK_EXACT',totalSupplyObservationSource:'GMGN_NETWORK',
+  source:'GMGN_NETWORK',priceSource:'GMGN_NETWORK',marketCapSource:'GMGN_NETWORK',
+  observedAt:olderNetworkAt,priceObservedAt:olderNetworkAt,marketCapObservedAt:olderNetworkAt,totalSupplyObservedAt:olderNetworkAt
+ });
+ loaded.api.runtime.current={
+  token:{chain:'bsc',address:bscAddress,symbol:'NEWBSC',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+  quote:{
+   chain:'bsc',address:bscAddress,priceUsd:.000072,marketCapUsd:0,totalSupply:0,
+   source:'GMGN',priceSource:'GMGN',marketCapSource:'',
+   observedAt:loaded.clock.now-5_000,priceObservedAt:loaded.clock.now-5_000,marketCapObservedAt:0,
+   valuationMode:'PRICE',priceProvenance:'OBSERVED_PRICE'
+  }
+ };
+ await loaded.api.buy(.1);
+ assert.equal(loaded.calls.buy,1);
+ assert.equal(loaded.calls.buyOrders[0].quote.priceUsd,.000076);
+ assert.equal(loaded.calls.buyOrders[0].quote.marketCapUsd,76_000);
+ assert.equal(loaded.calls.buyOrders[0].quote.totalSupply,1e9);
+ assert.equal(loaded.api.runtime.toast.type,'success');
+});
+
+test('trusted permanent confirmation suppression relies on persisted setting and restores when re-enabled', async () => {
+ const loaded=loadContent();
+ const confirm=eventElement({dataset:{action:'confirm-modal'}});
+ const checkbox=eventElement({checked:true});
+ loaded.shellLists.set('[data-action]',[confirm]);
+ loaded.shadowSingles.set('#tango-skip-permanent-confirm',checkbox);
+ loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{loaded.api.runtime.modal=null;}};
+ loaded.api.bindEvents();
+ const trusted={isTrusted:true,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}};
+ checkbox.emit('change',trusted);
+ await confirm.emit('click',trusted);
+ assert.equal(loaded.calls.patches.length,1);
+ assert.equal(loaded.calls.patches[0].confirmationEnabled,false);
+ assert.equal(loaded.api.runtime.settings.confirmationEnabled,false);
+ assert.equal(loaded.api.runtime.suppressConfirmForSession,false);
+ loaded.api.runtime.settings.confirmationEnabled=true;
+ loaded.api.rememberNativePrice('eth',3_000,loaded.clock.now);
+ loaded.api.runtime.current={token:{chain:'eth',address:ADDRESS_A,symbol:'ETHTOK',metadataVerified:true,metadataSource:'GMGN_DETAIL'},quote:detailQuote(10_000,loaded.clock.now)};
+ await loaded.api.buy(1);
+ assert.equal(loaded.calls.buy,0);
+ assert.equal(loaded.api.runtime.modal?.type,'confirm');
+});
+
+test('failed permanent confirmation save (storageFull) keeps confirmation enabled for the next buy', async () => {
+ const loaded=loadContent({patchSettings:async()=>{throw new Error('storageFull');}});
+ const confirm=eventElement({dataset:{action:'confirm-modal'}});
+ const checkbox=eventElement({checked:true});
+ loaded.shellLists.set('[data-action]',[confirm]);
+ loaded.shadowSingles.set('#tango-skip-permanent-confirm',checkbox);
+ loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{loaded.api.runtime.modal=null;}};
+ loaded.api.bindEvents();
+ const trusted={isTrusted:true,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}};
+ checkbox.emit('change',trusted);
+ await confirm.emit('click',trusted);
+ assert.equal(loaded.api.runtime.settings.confirmationEnabled,true);
+ assert.equal(loaded.api.runtime.suppressConfirmForSession,false);
+ loaded.api.rememberNativePrice('eth',3_000,loaded.clock.now);
+ loaded.api.runtime.current={token:{chain:'eth',address:ADDRESS_A,symbol:'ETHTOK',metadataVerified:true,metadataSource:'GMGN_DETAIL'},quote:detailQuote(10_000,loaded.clock.now)};
+ await loaded.api.buy(1);
+ assert.equal(loaded.calls.buy,0);
+ assert.equal(loaded.api.runtime.modal?.type,'confirm');
+});
+
+test('untrusted change on permanent confirmation checkbox is rejected', async () => {
+ const loaded=loadContent();
+ const confirm=eventElement({dataset:{action:'confirm-modal'}});
+ const checkbox=eventElement({checked:true});
+ loaded.shellLists.set('[data-action]',[confirm]);
+ loaded.shadowSingles.set('#tango-skip-permanent-confirm',checkbox);
+ loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{}};
+ loaded.api.bindEvents();
+ const untrusted={isTrusted:false,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}};
+ const trusted={isTrusted:true,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}};
+ checkbox.emit('change',untrusted);
+ assert.equal(checkbox.checked,false);
+ checkbox.checked=true;
+ await confirm.emit('click',trusted);
+ assert.deepEqual(loaded.calls.patches,[]);
+ assert.equal(loaded.api.runtime.settings.confirmationEnabled,true);
+});
+
+test('renderPanel displays real-time implied market cap when DOM quote has price without market cap', () => {
+ const bscAddress='0x51c260e2cd8c18c35a9e0ef7a60056c45ad17777';
+ const loaded=loadContent({href:`https://gmgn.ai/bsc/token/${bscAddress}`});
+ const now=loaded.clock.now;
+ loaded.api.rememberNativePrice('bsc',568.74,now);
+ loaded.api.runtime.gmgnQuotes.set('bsc:'+bscAddress,{
+  chain:'bsc',address:bscAddress,priceUsd:.000066,marketCapUsd:66_000,totalSupply:1e9,
+  totalSupplySource:'GMGN_NETWORK_EXACT',totalSupplyObservationSource:'GMGN_NETWORK',
+  source:'GMGN_NETWORK',priceSource:'GMGN_NETWORK',marketCapSource:'GMGN_NETWORK',
+  observedAt:now-5_000,priceObservedAt:now-5_000,marketCapObservedAt:now-5_000,totalSupplyObservedAt:now-5_000
+ });
+ loaded.api.runtime.current={
+  token:{chain:'bsc',address:bscAddress,symbol:'NEWBSC',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+  quote:{chain:'bsc',address:bscAddress,priceUsd:.000076,marketCapUsd:0,totalSupply:0,source:'GMGN',priceSource:'GMGN',marketCapSource:'',observedAt:now,priceObservedAt:now,marketCapObservedAt:0,valuationMode:'PRICE',priceProvenance:'OBSERVED_PRICE'}
+ };
+ const panel=loaded.api.renderPanel();
+ assert.match(panel,/currentMc <strong>\$76000<\/strong>/);
+});
+
+test('renderPanel does not display launchpad fallback $3,200 as currentMc when market cap and exact supply are missing', () => {
+ const bscAddress='0x51c260e2cd8c18c35a9e0ef7a60056c45ad17777';
+ const loaded=loadContent({href:`https://gmgn.ai/bsc/token/${bscAddress}`});
+ const now=loaded.clock.now;
+ loaded.api.rememberNativePrice('bsc',568.74,now);
+ loaded.api.runtime.current={
+  token:{chain:'bsc',address:bscAddress,symbol:'FOURNEW',launchpad:'fourmeme',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+  quote:{chain:'bsc',address:bscAddress,priceUsd:.000076,marketCapUsd:0,totalSupply:0,source:'GMGN',priceSource:'GMGN',marketCapSource:'',observedAt:now,priceObservedAt:now,marketCapObservedAt:0,valuationMode:'PRICE',priceProvenance:'OBSERVED_PRICE'}
+ };
+ const panel=loaded.api.renderPanel();
+ assert.match(panel,/currentMc --/);
+ assert.match(panel,/currentMc <strong>--<\/strong>/);
+ assert.doesNotMatch(panel,/3200|3,200/);
+});
