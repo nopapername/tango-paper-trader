@@ -34,7 +34,7 @@ export CHROME_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome
 npm test
 ```
 
-基线预期：1,378 项测试、0 失败；静态检查通过；构建产生 `dist/tango-paper-trader/`。测试数量会随未来开发增加，不应删除测试来维持此数字。`npm run build` 会替换该固定构建输出目录，请勿把账户备份或个人文件放进去。
+当前 main 的验证基线为 1,389 项测试、0 失败（含 PR #1 的未发布修复）；静态检查通过；构建产生 `dist/tango-paper-trader/`。测试数量会随未来开发增加，不应删除测试来维持此数字。`npm run build` 会替换该固定构建输出目录，请勿把账户备份或个人文件放进去。
 
 ## 3. 在 Chrome 验证
 

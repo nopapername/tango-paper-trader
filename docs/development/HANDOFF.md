@@ -1,6 +1,6 @@
 # 开发交接状态
 
-更新日期：2026-10-20，Asia/Shanghai。
+更新日期：2026-12-05，Asia/Shanghai。
 
 新电脑可直接复制使用：[完整 Codex 项目交接提示词](CODEX-HANDOFF-PROMPT.zh-CN.md)。环境安装与构建步骤见仓库根目录 `DEVELOPMENT.md`。
 
@@ -25,7 +25,7 @@
 - 最近在线验收覆盖BSC/SOL和组合战壕、持仓抽屉、已有持仓估值与历史买卖点、盈亏日报原生币/USD、复盘草稿、面板折叠和预设编辑取消。最后一轮未新增成交，未重新验收扩展内部面板和实际扬声器音效。不要声称六链已在本轮重新完成连续交易。
 - 未发现已确认、尚待修复的新缺陷；此结论仅限已完成范围，未来GMGN改版、网络或行情缺失需重新验证。
 
-## 未发布本地修复（待真机验收）
+## PR #1 已合并，待 GMGN 在线验收与发布
 
 - 修复点击新标后快速买入反复提示“无法获得实时价格”（`invalidQuote`）的链路问题，并在确认弹窗增加永久关闭选项：
   - `src/content/content.js`、`src/shared/i18n.js`：
@@ -36,9 +36,10 @@
     - `patchRuntimeSettings()` 对幂等的设置保存增加 1 次 120ms 瞬态重试（跳过 `extensionReloadRequired`/`invalidSettings`/`storageFull`），并在扩展重载失效时明确提示刷新页面而非误报「无法保存设置」。
   - `src/content/content.js`、`src/core/engine.js`：保持主分支 `86c2c9b` 原有的严格 `2%` 精确供应量市值一致性校验，不按整档数值猜测放宽网络或跨来源报价。
   - `src/core/state-coordinator.js`、`src/core/state.js`：未知供应量新标的事实报价回退白名单补充 `DEXSCREENER`。
+- 已复审提交 `b5b2f10`，合并提交为 `e9cd79e`。主分支源码已包含上述修复，清单版本目前仍为 0.3.57。已发布的 0.3.57 ZIP 对应原发布提交；准备发版时应更新版本并重建 ZIP。
 - 新增 11 项回归测试（`tests/content-runtime.test.js`、`tests/engine.test.js`、`tests/state-coordinator.test.js`）。
-- 本地验证：`npm test` 通过 **1,375** 项 Node 单元/集成测试；14 项依赖本机无头 Chrome 的浏览器 DOM 测试因当前沙箱禁止启动 Chrome（`EPERM`）未能运行。`npm run check` 与 `npm run build` 均通过（产物位于 `dist/tango-paper-trader`）。
-- 待办：在 Chrome 中重新加载 `dist/tango-paper-trader`，实测 GMGN 新标买入与永久关闭确认弹窗，并在可启动本机 Chrome 的终端运行一次完整 `npm test` 补验 14 项浏览器测试。
+- 合并前在 Windows / Node 22 运行完整测试：1,389 项通过、0 失败、0 跳过，含无头 Chrome；另有 3 项独立回归通过（恢复确认、设置写入失败、隐藏 Fourmeme 占位市值）。静态检查和构建通过。
+- 待办：使用隔离的 Chrome 测试环境加载 dist/tango-paper-trader，在线验收 GMGN 新标买入、实时市值和永久确认开关。行情页面消息来源认证与第三方代币图片仍是既有安全和隐私待办。
 
 ## 继续工作的位置
 
