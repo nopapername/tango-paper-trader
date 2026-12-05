@@ -31,13 +31,13 @@
   - `src/content/content.js`、`src/shared/i18n.js`：
     - `preferObservationDimensions()` 补齐对称清理逻辑：当实时 DOM 仅提供 `priceUsd > 0` 且 `marketCapUsd === 0`（如 GMGN 新标页 `BaseInfoPriceView` 未渲染 MC 项）时，清空较旧的 `GMGN_NETWORK` 缓存 `marketCapUsd`，避免实时 DOM 价格与较旧网络缓存市值配对触发 `coherence` 误杀；`resolvePaperTradeQuote()` 同步启用该优先路径，并在具备 `GMGN_EXACT` 精确供应量时用 `priceUsd * totalSupply` 补齐 `executionMarketCap`。
     - `buy()` 在详情页首次解析不到有效报价时（包含 `fastMode`）补齐 `entryDetailNeedsRead` -> `readEntryDetailContext`，再通过 `resolveCommitPaperTradeQuote` 读取已验证实时 DOM 头部报价；`resolveCommitPaperTradeQuote` 在 `position` 为空时保留 `persistedQuoteContext`；新增 `recoverRejectedBuyQuote`，在 `buy()`/`commitBuy()` 报价被拒时记录 `data-tango-buy-rejection` 并触发后台静默刷新。
-    - 确认弹窗新增受信任事件保护的「永久不再提示（可在设置中重新开启）」勾选框（`#tango-skip-permanent-confirm`），勾选并确认后持久化保存 `confirmationEnabled: false`；保留原有会话级免提示（`#tango-skip-session-confirm`）及非信任事件拦截。
-    - `renderPanel()` 的「当前市值」在 DOM 仅提供实时价格时优先采用已验证精确供应量推导的实时市值（`priceUsd * totalSupply`），避免回落到受 10 秒落盘节流影响的 `position.lastMarketCapUsd`。
+    - 确认弹窗新增受信任事件保护的「永久不再提示（可在设置中重新开启）」勾选框（`#tango-skip-permanent-confirm`），勾选并确认后仅通过 `patchRuntimeSettings({ confirmationEnabled: false })` 持久化生效，不再设置 `runtime.suppressConfirmForSession`（确保设置页重新开启或保存返回 `storageFull` 失败时仍保持确认生效）；保留原有会话级免提示（`#tango-skip-session-confirm`）及非信任事件拦截。
+    - `renderPanel()` 的「当前市值」仅展示已观测真实市值或「实时单价 × 已验证 `GMGN_EXACT` 精确供应量」推导值，不再把 `LAUNCHPAD_RULE`/`UNKNOWN_FALLBACK` 等 `$3,200` 占位市值展示为当前市值。
     - `patchRuntimeSettings()` 对幂等的设置保存增加 1 次 120ms 瞬态重试（跳过 `extensionReloadRequired`/`invalidSettings`/`storageFull`），并在扩展重载失效时明确提示刷新页面而非误报「无法保存设置」。
-  - `src/content/content.js`、`src/core/engine.js`：为 `$1.0K–$9.9K` / `$1.0M–$9.9M` 一位小数紧凑展示市值增加显示取整容差（上限 4.5%），非紧凑显示与跨源矛盾仍严格拒绝。
+  - `src/content/content.js`、`src/core/engine.js`：保持主分支 `86c2c9b` 原有的严格 `2%` 精确供应量市值一致性校验，不按整档数值猜测放宽网络或跨来源报价。
   - `src/core/state-coordinator.js`、`src/core/state.js`：未知供应量新标的事实报价回退白名单补充 `DEXSCREENER`。
-- 新增 9 项回归测试（`tests/content-runtime.test.js`、`tests/engine.test.js`、`tests/state-coordinator.test.js`）。
-- 本地验证：`npm test` 通过 **1,373** 项 Node 单元/集成测试；14 项依赖本机无头 Chrome 的浏览器 DOM 测试因当前沙箱禁止启动 Chrome（`EPERM`）未能运行。`npm run check` 与 `npm run build` 均通过（产物位于 `dist/tango-paper-trader`）。
+- 新增 11 项回归测试（`tests/content-runtime.test.js`、`tests/engine.test.js`、`tests/state-coordinator.test.js`）。
+- 本地验证：`npm test` 通过 **1,375** 项 Node 单元/集成测试；14 项依赖本机无头 Chrome 的浏览器 DOM 测试因当前沙箱禁止启动 Chrome（`EPERM`）未能运行。`npm run check` 与 `npm run build` 均通过（产物位于 `dist/tango-paper-trader`）。
 - 待办：在 Chrome 中重新加载 `dist/tango-paper-trader`，实测 GMGN 新标买入与永久关闭确认弹窗，并在可启动本机 Chrome 的终端运行一次完整 `npm test` 补验 14 项浏览器测试。
 
 ## 继续工作的位置

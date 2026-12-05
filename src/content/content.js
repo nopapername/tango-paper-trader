@@ -1469,15 +1469,6 @@
     refreshPaperQuoteInBackground(token);
   }
 
-  function marketCapCoherenceTolerance(marketCapUsd) {
-    const mc = Number(marketCapUsd || 0);
-    if (!(mc > 0)) return 0;
-    let step = 0;
-    if (mc >= 1_000 && mc < 10_000 && mc % 100 === 0) step = 100;
-    else if (mc >= 1_000_000 && mc < 10_000_000 && mc % 100_000 === 0) step = 100_000;
-    return Math.max(mc * 0.02, Math.min(step, mc * 0.045));
-  }
-
   function preferObservationDimensions(merged, candidate) {
     if (!merged || !candidate) return merged;
     const preferred = { ...merged };
@@ -1668,7 +1659,7 @@
     if (safeObservedPrice > 0 && mergedHasFactualMarketCap && exactCoherenceSupply > 0
       && factualObservationSource(local.marketCapSource || local.source)
       && Math.abs(safeObservedPrice * exactCoherenceSupply - safeMarketCapUsd)
-        > marketCapCoherenceTolerance(safeMarketCapUsd)) {
+        > safeMarketCapUsd * .02) {
       recordQuoteRejection('coherence', token, { ...local, totalSupply: exactCoherenceSupply });
       return null;
     }
@@ -2900,16 +2891,21 @@
         ? Tango.Format.native(mark.valueNative, chain.nativeSymbol, language()) : null;
     const marketCapQuote = Number(current.quote?.marketCapUsd) > 0
       ? current.quote
-      : Number(paperQuote?.marketCapUsd) > 0
+      : (factualObservationSource(paperQuote?.marketCapSource) && Number(paperQuote?.marketCapUsd) > 0)
+        || (paperQuote?.syntheticTokenPrice !== true && paperQuote?.supplySource === 'GMGN_EXACT' && Number(paperQuote?.priceUsd) > 0)
         ? paperQuote
         : resolvePaperTradeQuote(current.token, current.quote, { position });
-    const liveDerivedMarketCap = marketCapQuote?.syntheticTokenPrice !== true
-      && marketCapQuote?.supplySource !== 'UNKNOWN_FALLBACK'
+    const observedMarketCap = factualObservationSource(marketCapQuote?.marketCapSource)
       && Number(marketCapQuote?.marketCapUsd) > 0
       ? Number(marketCapQuote.marketCapUsd) : 0;
+    const exactSupplyImpliedMarketCap = marketCapQuote?.syntheticTokenPrice !== true
+      && marketCapQuote?.supplySource === 'GMGN_EXACT'
+      && Number(marketCapQuote?.priceUsd) > 0 && Number(marketCapQuote?.totalSupply) > 0
+      && Number.isFinite(Number(marketCapQuote.priceUsd) * Number(marketCapQuote.totalSupply))
+      ? Number(marketCapQuote.priceUsd) * Number(marketCapQuote.totalSupply) : 0;
     const displayMarketCap = Number(current.quote?.marketCapUsd) > 0
       ? Number(current.quote.marketCapUsd)
-      : liveDerivedMarketCap || Number(position?.lastMarketCapUsd || 0);
+      : observedMarketCap || exactSupplyImpliedMarketCap || Number(position?.lastMarketCapUsd || 0);
     const displayMarketCapText = displayMarketCap > 0
       ? Tango.Format.usd(displayMarketCap, language(), true) : '--';
     const quoteValid = Boolean(paperQuote);
@@ -3564,7 +3560,6 @@
         const callback = runtime.modal?.action;
         if (callback) await callback();
         if (suppressPermanently) {
-          runtime.suppressConfirmForSession = true;
           await patchRuntimeSettings({ confirmationEnabled: false });
         } else if (suppressForSession) {
           runtime.suppressConfirmForSession = true;

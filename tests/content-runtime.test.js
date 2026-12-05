@@ -8950,14 +8950,14 @@ test('rejected detail buy records buy diagnostic and refreshes quotes in backgro
  assert.equal(JSON.parse(loaded.host.getAttribute('data-tango-buy-rejection')).stage,'buy-commit:invalidQuote');
 });
 
-test('low-MC compact display rounding passes coherence while real divergence still rejects', () => {
+test('exact-supply coherence keeps strict 2 percent bound for exact network and low-MC quotes', () => {
  const loaded=loadContent(),now=loaded.clock.now;
  const token={chain:'eth',address:ADDRESS_A,symbol:'LOWMC',metadataVerified:true,metadataSource:'GMGN_DETAIL'};
- const rounded={chain:'eth',address:ADDRESS_A,priceUsd:.00000329,marketCapUsd:3_200,totalSupply:1e9,supplySource:'GMGN_EXACT',totalSupplySource:'GMGN_EXACT',totalSupplyObservationSource:'GMGN',source:'GMGN',priceSource:'GMGN',marketCapSource:'GMGN',observedAt:now,priceObservedAt:now,marketCapObservedAt:now,totalSupplyObservedAt:now,nativePriceUsd:3_000,nativePriceObservedAt:now};
- const resolved=loaded.api.resolvePaperTradeQuote(token,rounded);
- assert.ok(resolved);
- assert.equal(resolved.priceUsd,.00000329);
- assert.equal(loaded.api.resolvePaperTradeQuote(token,{...rounded,priceUsd:.0000035}),null);
+ const base={chain:'eth',address:ADDRESS_A,marketCapUsd:3_200,totalSupply:1e9,supplySource:'GMGN_EXACT',totalSupplySource:'GMGN_EXACT',totalSupplyObservationSource:'GMGN_NETWORK',source:'GMGN_NETWORK',priceSource:'GMGN_NETWORK',marketCapSource:'GMGN_NETWORK',observedAt:now,priceObservedAt:now,marketCapObservedAt:now,totalSupplyObservedAt:now,nativePriceUsd:3_000,nativePriceObservedAt:now};
+ const withinBound=loaded.api.resolvePaperTradeQuote(token,{...base,priceUsd:.00000325});
+ assert.ok(withinBound);
+ assert.equal(withinBound.priceUsd,.00000325);
+ assert.equal(loaded.api.resolvePaperTradeQuote(token,{...base,priceUsd:.00000329}),null);
 });
 
 test('live DOM price without DOM market cap overrides an older GMGN_NETWORK market cap cache on buy', async () => {
@@ -9002,13 +9002,13 @@ test('live DOM price without DOM market cap overrides an older GMGN_NETWORK mark
  assert.equal(loaded.api.runtime.toast.type,'success');
 });
 
-test('trusted permanent confirmation suppression persists confirmationEnabled false', async () => {
+test('trusted permanent confirmation suppression relies on persisted setting and restores when re-enabled', async () => {
  const loaded=loadContent();
  const confirm=eventElement({dataset:{action:'confirm-modal'}});
  const checkbox=eventElement({checked:true});
  loaded.shellLists.set('[data-action]',[confirm]);
  loaded.shadowSingles.set('#tango-skip-permanent-confirm',checkbox);
- loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{}};
+ loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{loaded.api.runtime.modal=null;}};
  loaded.api.bindEvents();
  const trusted={isTrusted:true,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}};
  checkbox.emit('change',trusted);
@@ -9016,7 +9016,33 @@ test('trusted permanent confirmation suppression persists confirmationEnabled fa
  assert.equal(loaded.calls.patches.length,1);
  assert.equal(loaded.calls.patches[0].confirmationEnabled,false);
  assert.equal(loaded.api.runtime.settings.confirmationEnabled,false);
- assert.equal(loaded.api.runtime.suppressConfirmForSession,true);
+ assert.equal(loaded.api.runtime.suppressConfirmForSession,false);
+ loaded.api.runtime.settings.confirmationEnabled=true;
+ loaded.api.rememberNativePrice('eth',3_000,loaded.clock.now);
+ loaded.api.runtime.current={token:{chain:'eth',address:ADDRESS_A,symbol:'ETHTOK',metadataVerified:true,metadataSource:'GMGN_DETAIL'},quote:detailQuote(10_000,loaded.clock.now)};
+ await loaded.api.buy(1);
+ assert.equal(loaded.calls.buy,0);
+ assert.equal(loaded.api.runtime.modal?.type,'confirm');
+});
+
+test('failed permanent confirmation save (storageFull) keeps confirmation enabled for the next buy', async () => {
+ const loaded=loadContent({patchSettings:async()=>{throw new Error('storageFull');}});
+ const confirm=eventElement({dataset:{action:'confirm-modal'}});
+ const checkbox=eventElement({checked:true});
+ loaded.shellLists.set('[data-action]',[confirm]);
+ loaded.shadowSingles.set('#tango-skip-permanent-confirm',checkbox);
+ loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{loaded.api.runtime.modal=null;}};
+ loaded.api.bindEvents();
+ const trusted={isTrusted:true,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}};
+ checkbox.emit('change',trusted);
+ await confirm.emit('click',trusted);
+ assert.equal(loaded.api.runtime.settings.confirmationEnabled,true);
+ assert.equal(loaded.api.runtime.suppressConfirmForSession,false);
+ loaded.api.rememberNativePrice('eth',3_000,loaded.clock.now);
+ loaded.api.runtime.current={token:{chain:'eth',address:ADDRESS_A,symbol:'ETHTOK',metadataVerified:true,metadataSource:'GMGN_DETAIL'},quote:detailQuote(10_000,loaded.clock.now)};
+ await loaded.api.buy(1);
+ assert.equal(loaded.calls.buy,0);
+ assert.equal(loaded.api.runtime.modal?.type,'confirm');
 });
 
 test('untrusted change on permanent confirmation checkbox is rejected', async () => {
@@ -9054,4 +9080,19 @@ test('renderPanel displays real-time implied market cap when DOM quote has price
  };
  const panel=loaded.api.renderPanel();
  assert.match(panel,/currentMc <strong>\$76000<\/strong>/);
+});
+
+test('renderPanel does not display launchpad fallback $3,200 as currentMc when market cap and exact supply are missing', () => {
+ const bscAddress='0x51c260e2cd8c18c35a9e0ef7a60056c45ad17777';
+ const loaded=loadContent({href:`https://gmgn.ai/bsc/token/${bscAddress}`});
+ const now=loaded.clock.now;
+ loaded.api.rememberNativePrice('bsc',568.74,now);
+ loaded.api.runtime.current={
+  token:{chain:'bsc',address:bscAddress,symbol:'FOURNEW',launchpad:'fourmeme',metadataVerified:true,metadataSource:'GMGN_DETAIL'},
+  quote:{chain:'bsc',address:bscAddress,priceUsd:.000076,marketCapUsd:0,totalSupply:0,source:'GMGN',priceSource:'GMGN',marketCapSource:'',observedAt:now,priceObservedAt:now,marketCapObservedAt:0,valuationMode:'PRICE',priceProvenance:'OBSERVED_PRICE'}
+ };
+ const panel=loaded.api.renderPanel();
+ assert.match(panel,/currentMc --/);
+ assert.match(panel,/currentMc <strong>--<\/strong>/);
+ assert.doesNotMatch(panel,/3200|3,200/);
 });
