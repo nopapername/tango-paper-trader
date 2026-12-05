@@ -6405,6 +6405,17 @@ test('captured SI BaseInfoBar with ZEC quote resolves its current token and live
           .find(item => item.querySelector('.info-item-title')?.textContent.trim() === '价格');
         priceItem.querySelector('.info-item-value').textContent = '$0.00000432';
         const noChartSnapshot = fake.Tango.GMGN.readVerifiedCurrentTokenSnapshot(current.token);
+        const priceView = document.querySelector('[data-sentry-component="BaseInfoPriceView"]');
+        for (const row of priceView.querySelectorAll('[data-sentry-component="InfoItem"]')) {
+          row.removeAttribute('data-sentry-component');
+        }
+        priceView.querySelector('.info-item-value').textContent = '$3.59K';
+        priceItem.querySelector('.info-item-value').textContent = '$0.0₅359';
+        const markerlessSnapshot = fake.Tango.GMGN.readVerifiedCurrentTokenSnapshot(current.token);
+        priceView.querySelector('.info-item-value').textContent = '$3.01K';
+        const markerlessMixed = fake.Tango.GMGN.readVerifiedCurrentTokenSnapshot(current.token);
+        priceView.querySelector('.info-item-value').textContent = '$4.32K';
+        priceItem.querySelector('.info-item-value').textContent = '$0.00000432';
         const devLink = document.querySelector('a[href*="tab=dev_token"]');
         const previousHref = devLink.getAttribute('href');
         devLink.setAttribute('href', '/eth/token/' + current.token.address + '?tab=dev_token');
@@ -6424,7 +6435,7 @@ test('captured SI BaseInfoBar with ZEC quote resolves its current token and live
         const ancestry = []; for (let node = header; node && ancestry.length < 8; node = node.parentElement)
           ancestry.push({ tag: node.tagName, descendants: node.querySelectorAll('*').length, textLength: node.textContent.length,
             addr: [...node.querySelectorAll('[data-addr]')].map(n => n.getAttribute('data-addr')) });
-        document.title = ${JSON.stringify(HEADLESS_LAYOUT_COMPLETE_PREFIX)} + btoa(unescape(encodeURIComponent(JSON.stringify({ current, refreshed, incoherentSnapshot, noChartSnapshot, explorerCurrent, explorerSnapshot, wrongOuterChain, conflicting, quoteOnly, ancestry }))));
+        document.title = ${JSON.stringify(HEADLESS_LAYOUT_COMPLETE_PREFIX)} + btoa(unescape(encodeURIComponent(JSON.stringify({ current, refreshed, incoherentSnapshot, noChartSnapshot, markerlessSnapshot, markerlessMixed, explorerCurrent, explorerSnapshot, wrongOuterChain, conflicting, quoteOnly, ancestry }))));
       });
     </script>`, 'utf8');
     const result = spawnSync(localChromeExecutable(), ['--headless', '--disable-gpu', '--no-sandbox', '--no-first-run',
@@ -6445,6 +6456,11 @@ test('captured SI BaseInfoBar with ZEC quote resolves its current token and live
     assert.equal(report.noChartSnapshot?.quote.priceUsd, 0.00000432,
       'the final-submit snapshot sees the current explicit USD price despite the missing chart');
     assert.equal(report.noChartSnapshot.quote.marketCapUsd, 4320);
+    assert.equal(report.markerlessSnapshot?.quote.marketCapUsd, 3590,
+      'recognizes the current GMGN rows with no Sentry InfoItem attributes');
+    assert.equal(report.markerlessSnapshot.quote.priceUsd, 0.00000359);
+    assert.equal(report.markerlessSnapshot.quote.totalSupply, 1_000_000_000);
+    assert.equal(report.markerlessMixed, null, 'a partially updated header cannot authenticate a mixed unit price');
     assert.equal(report.explorerCurrent.token.metadataVerified, true, 'explorer proof binds the real icon/address sibling layout');
     assert.equal(report.explorerSnapshot.quote.marketCapUsd, 4320);
     assert.equal(report.wrongOuterChain.token.metadataVerified, false,

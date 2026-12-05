@@ -1,6 +1,6 @@
 # Tango Paper Trader Chrome Web Store submission draft
 
-Version: 0.3.57. Submission materials; Google review has not been performed.
+Version: 0.3.58. Submission materials; Google review has not been performed.
 
 ## 中文商店文案
 
@@ -118,3 +118,7 @@ The popup includes the detailed plugin guide and author @oooooyoung X profile ne
 Token review: use the compact note-icon button above the buy balance to write entry ideas, invalidation reminders or a trade summary in one field. One note is saved per chain, contract and browser-local date, including tokens not yet traded or already closed. Daily review in the PnL calendar filters notes by date and chain for reading/editing. Notes stay in this browser and are not automatically uploaded: up to 4,000 characters per note within a separate 1 MiB budget. JSON backups include notes; older backups without notes preserve existing notes on import.
 
 Embedded detail-page trenches also support paper quick buys. After a paper buy, Tango follows the observed GMGN after-buy setting: new tab, same-tab navigation or no opening. Open GMGN Custom once per single-chain/combined view to synchronize this preference; until observed, no navigation occurs.
+
+0.3.58 适配 GMGN 新版详情报价区域，改善新币实时市值与模拟快买。可在确认窗选择永久免提示，并在设置重新开启。中文弹窗入口显示“设置 & 数据面板”。
+
+Version 0.3.58 supports the updated GMGN quote layout for newly listed tokens. It improves live market caps and paper quick buys, and lets users skip future confirmation prompts or turn them back on in Settings.

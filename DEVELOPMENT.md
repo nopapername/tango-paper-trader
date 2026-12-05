@@ -1,6 +1,6 @@
 # 换电脑继续开发 / Developer setup
 
-此仓库现在包含完整源码、自动化测试、必要基准夹具、构建和静态验证脚本，不依赖原电脑的临时目录。插件运行基线仍为 **0.3.57**；加入开发资料不改变已发布插件 ZIP。
+此仓库现在包含完整源码、自动化测试、必要基准夹具、构建和静态验证脚本，不依赖原电脑的临时目录。插件运行基线仍为 **0.3.58**；加入开发资料不改变已发布插件 ZIP。
 
 ## 1. 新电脑准备
 
@@ -34,7 +34,7 @@ export CHROME_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome
 npm test
 ```
 
-当前 main 的验证基线为 1,389 项测试、0 失败（含 PR #1 的未发布修复）；静态检查通过；构建产生 `dist/tango-paper-trader/`。测试数量会随未来开发增加，不应删除测试来维持此数字。`npm run build` 会替换该固定构建输出目录，请勿把账户备份或个人文件放进去。
+当前 main 的验证基线为 1,389 项测试、0 失败；静态检查通过；构建产生 `dist/tango-paper-trader/`。测试数量会随未来开发增加，不应删除测试来维持此数字。`npm run build` 会替换该固定构建输出目录，请勿把账户备份或个人文件放进去。
 
 ## 3. 在 Chrome 验证
 
@@ -76,4 +76,4 @@ Codex 浏览器控制工具与 Tango 是两个不同部分：若需要在线验�
 
 完整可复制版本见：[新电脑 Codex 项目交接提示词](docs/development/CODEX-HANDOFF-PROMPT.zh-CN.md)，包含版本、开发进度、自检步骤、功能约束和发布注意事项。以下为简短入口提示。
 
-> 这是 Tango Paper Trader 项目。请先读取 AGENTS.md、DEVELOPMENT.md 和 docs/development/HANDOFF.md，核对当前分支与 manifest 版本，运行测试及静态检查后继续。已发布运行基线为0.3.57；保留原有交易、估值、笔记和账户功能，未经明确要求不发布、不重置账户，不把开发文件或私有备份放进商店ZIP。
+> 这是 Tango Paper Trader 项目。请先读取 AGENTS.md、DEVELOPMENT.md 和 docs/development/HANDOFF.md，核对当前分支与 manifest 版本，运行测试及静态检查后继续。已发布运行基线为0.3.58；保留原有交易、估值、笔记和账户功能，未经明确要求不发布、不重置账户，不把开发文件或私有备份放进商店ZIP。

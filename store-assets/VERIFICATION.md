@@ -1,13 +1,8 @@
-# 0.3.57 verification / 验收记录
+# 0.3.58 verification / 验收记录
 
-Date: 2026-10-18 (Asia/Shanghai).
+2026-12-05 (Asia/Shanghai)
 
-- Fresh full regression: 1,378 passed, 0 failed. Manifest0.3.57 valid; 26 referenced paths resolved.
-- 45 runtime files match installed files and ZIP bytes; zip SHA-256: d42f55d0ceeea95d96eaffe81b6a901248cef03edc3196e6d7a46d0579b3f63f.
-- Online: compact entry above buy balance, correct-token editor open in expanded/collapsed panels, unsaved draft guard, daily date/chain filtering, preset edit/cancel, position drawer, empty/held trade replay and fill point details, PnL native/USD switching, BSC/SOL and combined trench button restoration/account separation.
-- No new fills, saved notes, imports or resets in final regression. Existing account and notes retained.
-- Local rendering checks: light/dark themes and 280px-wide preview fit.
-- Limits: internal extension dashboard/popup and speaker audio were not retested in this final browser round. Other-chain execution paths covered by regression, not fresh live fills. No Google approval claim.
-- Screenshots: existing five1280x800 JPEGs are actual0.3.38 captures and are not presented as0.3.57 captures.
-- Privacy policy now includes local journal notes and backup behavior. Runtime permissions/invitation behavior unchanged.
-- Public Release: https://github.com/nopapername/tango-paper-trader/releases/tag/v0.3.57
+- Windows / Node 22 全量自动回归 1,389 项通过，0 失败、0 跳过。静态检查和构建通过。
+- 内置浏览器验收 BSC RACCOON 实时市值、0.1 BNB 模拟买入和仅平掉测试仓位。市值与 GMGN 一致。重新启用确认后，原标签页恢复确认窗。工具栏弹窗已确认新中文标签。
+- All 45 ZIP entries match the accepted build. SHA-256: `24a73806f8feac9800183f127949bde232fd610c527fc197b7f1f0de2c9a241c`.
+- Scope: Focused live BSC verification and full automated regression. The five store screenshots are historical 0.3.38 captures. This package is prepared for the publisher to submit to the Chrome Web Store.

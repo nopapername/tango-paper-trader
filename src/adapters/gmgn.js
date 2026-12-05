@@ -236,6 +236,19 @@
     return root?.querySelector?.('[data-sentry-component="BaseInfoPriceView"]') || null;
   }
 
+  function quoteInfoItems(view) {
+    if (!view) return [];
+    const marked = Array.from(view.querySelectorAll('[data-sentry-component="InfoItem"]'));
+    if (marked.length) return marked;
+
+    // Current GMGN renders each quote row under the price view without Sentry
+    // attributes. Only accept rows with one value and at most one label.
+    return Array.from(view.children || []).filter((row) =>
+      row.querySelectorAll('.info-item-value').length === 1
+      && row.querySelectorAll('.info-item-title').length <= 1
+    );
+  }
+
   function usdPriceValue(text) {
     const value = String(text || '').trim();
     // Older verified headers omit the dollar sign. A native-unit suffix is
@@ -249,7 +262,7 @@
   function findPrice(root) {
     const baseInfo = baseInfoPriceView(root);
     if (baseInfo) {
-      const priceItem = Array.from(baseInfo.querySelectorAll('[data-sentry-component="InfoItem"]')).find((item) =>
+      const priceItem = quoteInfoItems(baseInfo).find((item) =>
         /^(价格|price)$/i.test(item.querySelector('.info-item-title')?.textContent?.trim() || '')
       );
       if (priceItem) return usdPriceValue(priceItem.querySelector('.info-item-value')?.textContent);
@@ -678,7 +691,7 @@
     if (!quoteScope) return null;
     const hasKline = hasTrustedChart(chain, address);
     const baseInfo = baseInfoPriceView(quoteScope);
-    const baseItems = baseInfo ? Array.from(baseInfo.querySelectorAll('[data-sentry-component="InfoItem"]')) : [];
+    const baseItems = quoteInfoItems(baseInfo);
     const canonicalUsd = !hasKline ? coherentCanonicalUsdQuote(detail, chain, address, baseItems) : null;
     const priceUsd = hasKline ? findPrice(quoteScope) : Number(canonicalUsd?.priceUsd || 0);
     const itemTitle = (item) => item?.querySelector('.info-item-title')?.textContent?.trim() || '';

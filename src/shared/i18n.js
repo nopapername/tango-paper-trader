@@ -133,7 +133,7 @@
       slippage: '模拟滑点', tradingFee: '平台费', networkFee: '网络费',
       insufficientBalance: '虚拟余额不足', invalidQuote: '无法获得实时价格',
       staleQuote: '价格已过期，请等待 GMGN 更新', invalidAmount: '请输入有效金额',
-      noPosition: '当前没有持仓', tradeFilled: '模拟成交成功', openDashboard: '打开数据面板',
+      noPosition: '当前没有持仓', tradeFilled: '模拟成交成功', openDashboard: '设置 & 数据面板',
       resetAccount: '重置账户', exportCsv: '导出 CSV', exportJson: '导出 JSON',
       importJson: '导入 JSON', language: '语言', displayCurrency: '显示货币',
       fastMode: '快速模式', confirmTrades: '交易前确认', quickBuy: '模拟买入',
