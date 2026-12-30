@@ -163,6 +163,67 @@
       : null;
   }
 
+  function observedCardCap(t){
+    const source=upper(t.source),capSource=upper(t.marketCapSource),valuation=upper(t.valuationSource);
+    const supply=UNKNOWN_TOTAL_SUPPLY,observedAt=Number(t.quoteObservedAtOriginal);
+    return upper(t.quoteSource)==='TANGO_FALLBACK_CARD_MARKET_CAP'
+      && (!source||source==='TANGO_FALLBACK_CARD_MARKET_CAP')
+      && (!capSource||['GMGN','GMGN_TRENCH','GMGN_DETAIL','GMGN_NETWORK'].includes(capSource))
+      && (!valuation||valuation==='CARD_MARKET_CAP_FALLBACK_SUPPLY')
+      && t.paperFallback===true && t.provisional===true && t.syntheticTokenPrice===true
+      && upper(t.valuationMode)==='MARKET_CAP' && upper(t.priceProvenance)==='SYNTHETIC_PRICE'
+      && t.supplySource==='UNKNOWN_FALLBACK'
+      && t.provisionalSupplyProvenance==='TANGO_INTERNAL_UNKNOWN_FALLBACK_V1'
+      && Number(t.totalSupply)===supply && Number(t.marketCapDivisor)===supply && Number(t.provisionalSupply)===supply
+      && Number.isSafeInteger(observedAt) && observedAt>0 && observedAt<=Number(t.executedAt)
+      && positive(t.observedPriceUsd) && positive(t.marketCapUsd)
+      && Math.abs(Number(t.marketCapUsd)/Number(t.observedPriceUsd)-supply)<=supply*.001;
+  }
+  const upper = value => String(value || '').trim().toUpperCase();
+  const observedSources = new Set(['GMGN', 'GMGN_DETAIL', 'GMGN_TRENCH', 'GMGN_TRENCH_MC', 'GMGN_NETWORK', 'DEXSCREENER']);
+  const atFill = (time, fill) => Number.isSafeInteger(time) && time > 0 && time <= fill
+    && fill - time <= Number(Tango.QUOTE_STALE_MS || 15000);
+
+  // Read-only display decision shared by the replay, chart and dashboard.
+  // A factual unit price alone does not attest the separately filled cap.
+  function fillMarketCap(t) {
+    const source = upper(t.quoteSource), capSource = upper(t.marketCapSource);
+    const unavailable = { cap: null, capEstimated: false };
+    const cap = positive(t.marketCapUsd) ? Number(t.marketCapUsd) : null;
+    const fresh = t.marketCapObservedAt == null || atFill(t.marketCapObservedAt, t.executedAt);
+    if (source === 'TANGO_FALLBACK_CARD_MARKET_CAP') {
+      return fresh && observedCardCap(t) ? { cap, capEstimated: false } : unavailable;
+    }
+    if (capSource === 'TANGO_FALLBACK_CARD_MARKET_CAP' || [source, upper(t.source)].some(s => /^TANGO_(FALLBACK|POSITION_HISTORY)/.test(s))
+      || /^(UNKNOWN_INITIAL_MARKET_CAP|LAUNCHPAD_INITIAL_MARKET_CAP|CARD_MARKET_CAP_FALLBACK_SUPPLY)$/.test(upper(t.valuationSource))) return unavailable;
+
+    const implied = Number(t.observedPriceUsd) * Number(t.totalSupply);
+    const observedPrice = t.syntheticTokenPrice !== true && t.provisionalTokenPrice !== true
+      && upper(t.priceProvenance) === 'OBSERVED_PRICE'
+      && observedSources.has(source) && positive(t.observedPriceUsd);
+    // Old records lack per-field sources. Reject demonstrably mixed fallback
+    // records without blacklisting any legitimate market-cap amount.
+    const legacyFallback = !capSource && (t.supplySource === 'UNKNOWN_FALLBACK'
+      || (t.paperFallback === true && observedPrice && positive(implied) && Math.abs(implied - cap) > cap * .02));
+    if (cap && fresh && !legacyFallback && (!capSource || observedSources.has(capSource))) {
+      return { cap, capEstimated: false };
+    }
+    if (observedPrice && t.supplySource === 'GMGN_EXACT' && positive(implied)
+      && atFill(t.priceObservedAt ?? t.quoteObservedAtOriginal, t.executedAt)) {
+      return { cap: implied, capEstimated: true };
+    }
+    return unavailable;
+  }
+
+  // Only display corrections are stored. Zero explicitly means that a mixed
+  // average includes an unverified amount and cannot be plotted as observed.
+  function entryMarketCap(positionOrSale) {
+    const display = positionOrSale?.entryMarketCapDisplayUsd;
+    if (display != null) return { cap: positive(display) ? Number(display) : null, capEstimated: positive(display) };
+    const cap = positionOrSale?.averageEntryMarketCap ?? positionOrSale?.entryMarketCapUsd;
+    return { cap: positive(cap) ? Number(cap) : null, capEstimated: false };
+  }
+
   function isTrustedSource(source) {
     return Object.values(SOURCES).includes(String(source || ''));
   }
@@ -170,7 +231,8 @@
   Tango.Supply = {
     SOURCES, LAUNCHPAD_RULES, UNKNOWN_INITIAL_MARKET_CAP_USD, UNKNOWN_TOTAL_SUPPLY,
     launchpadRule, fallbackValuation, resolve, ruleSupply,
-    isTrustedSource, isInternalUnknownFallback, coherentRatioObservation, ratioSupplyMatches
+    isTrustedSource, isInternalUnknownFallback, coherentRatioObservation, ratioSupplyMatches,
+    fillMarketCap, entryMarketCap
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Tango.Supply;
 })(globalThis);

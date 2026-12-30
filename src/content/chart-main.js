@@ -729,7 +729,7 @@
       return;
     }
     const nextSignature = `${stableSignature}:${innerWidth}:${innerHeight}:${visibleMarkers.map((marker) =>
-      `${marker.id}:${marker.side}:${marker.marketCap}:${marker.price}:${marker.label}:${marker.closeLabel || ''}`).join('|')}`;
+      `${marker.id}:${marker.side}:${marker.marketCap}:${marker.capEstimated === true}:${marker.price}:${marker.label}:${marker.closeLabel || ''}`).join('|')}`;
     if (renderedSignature === nextSignature) return;
     const nodes = [];
     const nextElements = new Map();
@@ -790,7 +790,8 @@
         boxSizing: 'border-box', height: '24px'
       });
       const text = existing?.text || document.createElement('span');
-      const nextText = `${marker.label} · ${compactUsd(scale.type === 'MARKET_CAP' ? marker.marketCap : marker.price)}`;
+      const estimate = scale.type === 'MARKET_CAP' && marker.capEstimated ? '≈' : '';
+      const nextText = `${marker.label} · ${estimate}${compactUsd(scale.type === 'MARKET_CAP' ? marker.marketCap : marker.price)}`;
       if (text.textContent !== nextText) text.textContent = nextText;
       const close = existing?.close || document.createElement('button');
       const connector = existing?.connector || document.createElement('span');
@@ -879,6 +880,7 @@
     return validText(marker.id)
       && ['BUY', 'SELL'].includes(marker.side)
       && validCoordinate(marker.marketCap)
+      && (!Object.prototype.hasOwnProperty.call(marker, 'capEstimated') || typeof marker.capEstimated === 'boolean')
       && validCoordinate(marker.price)
       && (marker.marketCap > 0 || marker.price > 0)
       && validText(marker.label)

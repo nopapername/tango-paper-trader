@@ -47,6 +47,7 @@
       || !Object.prototype.hasOwnProperty.call(changes || {}, settingsKey)) return;
     runtime.quickBuySettingsPending = true;
     runtime.quickBuyAuthoritativelyDisabled = changes[settingsKey]?.newValue?.enabled === false;
+    if (runtime.quickBuyAuthoritativelyDisabled) host.setAttribute('data-tango-quotes-active', 'false');
   });
 
   const host = document.createElement('div');
@@ -101,6 +102,8 @@
   function noteInvalidatedContext(error) {
     if (!/extension context invalidated|^extensionReloadRequired$/i.test(String(error?.message || ''))) return false;
     runtime.extensionInvalidated = true;
+    host.setAttribute('data-tango-quotes-active', 'false');
+    host.setAttribute('data-tango-active', 'false');
     runtime.cancelFloatingResize?.();
     if (runtime.quoteTimer !== null) clearInterval(runtime.quoteTimer);
     runtime.quoteTimer = null;
@@ -120,16 +123,42 @@
 
   function activeChain() {
     const route = Tango.Chains.fromUrl(location.href);
-    if (route) return route;
-    if (!combinedTrench()) return null;
+    if (!combinedTrench()) return route || null;
     return Tango.Chains.get(runtime.lastSingleChainId) || Tango.Chains.get(runtime.activeChainId)
-      || Tango.Chains.get(runtime.settings?.selectedChain) || Tango.Chains.get('sol');
+      || route || Tango.Chains.get(runtime.settings?.selectedChain) || Tango.Chains.get('sol');
   }
   function accountChainLabel() {
     return combinedTrench() ? ' · ' + String(activeChain()?.id || '').toUpperCase() : '';
   }
+  function accountScope(includeFx = false) {
+    const zh = language() === 'zh-CN';
+    const scope = combinedTrench() ? (zh ? '查看账户' : 'Viewing account') + accountChainLabel() : '';
+    const fx = includeFx && runtime.settings?.displayCurrency === 'USD' && currentNativePriceUsd() > 0
+      ? (zh ? '按当前汇率' : 'At current FX') : '';
+    return [scope, fx].filter(Boolean).join(' · ');
+  }
   function combinedTrench() { return Tango.GMGN._isCombinedTrenchPage?.() === true; }
+  function embeddedTrench() {
+    return Tango.GMGN._hasEmbeddedCombinedTrench?.() === true && Boolean(detailRouteToken());
+  }
+  // Only the private clone of a validated card may cross the detail route.
+  // Reading a badge, a page message or an arbitrary token cannot authorize it.
+  const embeddedOrders = new WeakMap();
+  function liveEmbeddedBinding(validate) {
+    try { return typeof validate === 'function' && validate() === true; }
+    catch { return false; }
+  }
+  function embeddedRefreshIsCurrent(token) {
+    const binding = embeddedOrders.get(token);
+    return Boolean(binding && !runtime.extensionInvalidated && !paperExecutionDisabled()
+      && executionChain(token) && liveEmbeddedBinding(binding.validate));
+  }
   function executionChain(token) {
+    const binding = embeddedOrders.get(token);
+    if (binding) {
+      return binding.chain === token.chain && binding.address === token.address
+        && routeCaptureIsCurrent(binding.route) && embeddedTrench() ? Tango.Chains.get(binding.chain) : null;
+    }
     if (combinedTrench()) return Tango.Chains.get(token?.chain);
     const pageChain = activeChain();
     return pageChain && token?.chain === pageChain.id ? pageChain : null;
@@ -139,7 +168,7 @@
 
   function validAfterBuyDetailMode(mode) { return ['open', 'navigate', 'none'].includes(mode); }
   function afterBuyDetailScopes() { return [...Tango.Chains.all().map(chain => chain.id), 'combined']; }
-  function afterBuyDetailScope() { return combinedTrench() ? 'combined' : Tango.Chains.fromUrl(location.href)?.id; }
+  function afterBuyDetailScope() { return combinedTrench() || embeddedTrench() ? 'combined' : Tango.Chains.fromUrl(location.href)?.id; }
 
   function synchronizeAfterBuyDetailPreference(root = document) {
     const scope = afterBuyDetailScope();
@@ -220,7 +249,8 @@
   });
   function currentRouteIdentity(url = location.href) {
     const chain = Tango.Chains.fromUrl(url);
-    if (!chain) return combinedTrench() ? `combined:${String(url)}` : `unsupported:${String(url)}`;
+    if (combinedTrench()) return `combined:${String(url)}`;
+    if (!chain) return `unsupported:${String(url)}`;
     let parsed;
     try { parsed = new URL(url); } catch { return `unsupported:${String(url)}`; }
     const parts = parsed.pathname.split('/').filter(Boolean);
@@ -383,6 +413,7 @@
     if (runtime.renderedMarkup !== '') shell.innerHTML = '';
     runtime.renderedMarkup = '';
   }
+  let unsupportedNotice = null;
   function clearChainContext() {
     clearChartMarkers();
     runtime.current = null;
@@ -399,6 +430,17 @@
     runtime.positionCalibrationDirty.clear();
     clearQuickBuyButtons();
     clearHeaderAccountSummary();
+    const unsupported = new URL(location.href).searchParams.get('chain');
+    if (unsupported && !Tango.Chains.get(unsupported) && runtime.settings?.enabled && runtime.state?.initialized) {
+      if (unsupportedNotice?.url === location.href) return;
+      const notice = unsupportedNotice = {url: location.href};
+      clearShellMarkup();
+      const text = language() === 'zh-CN' ? 'Tango 暂不支持此链，模拟快买不可用' : 'Chain not supported by Tango. Paper quick buy is unavailable.';
+      shell.innerHTML = runtime.renderedMarkup = `<div role="status" class="tango-toast" style="pointer-events:none">${esc(text)}</div>`;
+      setTimeout(() => { if (notice === unsupportedNotice) clearShellMarkup(); }, 3000);
+      return;
+    }
+    unsupportedNotice = null;
     clearShellMarkup();
   }
 
@@ -463,6 +505,8 @@
       }
       return;
     }
+    if (runtime.extensionInvalidated || runtime.settings?.enabled === false || runtime.quickBuyAuthoritativelyDisabled
+      || (event.origin && event.origin !== location.origin)) return;
     if (event.source === window && event.data?.source === 'TANGO_GMGN_PAGE'
       && event.data?.type === 'NATIVE_PRICES') {
       if (!Array.isArray(event.data.prices)) return;
@@ -486,11 +530,13 @@
     if (!Array.isArray(event.data.quotes)) return;
     const pageChain = combinedTrench() ? null : activeChain();
     if (!pageChain && !combinedTrench()) { clearChainContext(); return; }
+    const embedded = embeddedTrench();
     const routeToken = detailRouteToken();
     let currentQuoteChanged = false;
     event.data.quotes.slice(0, 500).forEach((quote) => {
       if (!isPageObservationRecord(quote)) return;
-      const chain = pageChain || Tango.Chains.get(quote?.chain);
+      const chain = !pageChain || (embedded && combinedQuoteChains.has(quote.chain))
+        ? Tango.Chains.get(quote.chain) : pageChain;
       if (!chain || quote?.chain !== chain.id || !Tango.Chains.validateAddress(chain.id, quote?.address)) return;
       const address = Tango.Chains.normalizeAddress(chain.id, quote.address);
       const maxAgeMs = Number(Tango.QUOTE_STALE_MS || 15_000);
@@ -503,15 +549,16 @@
       let cachedQuote = normalizeObservationDimensions(
         Tango.GMGNQuotes.mergeObservation(previousQuote, normalizedQuote), maxAgeMs, false
       );
-      // A network replay may describe an older pool state despite arriving now.
-      // Prefer the independently verified current header for this route only.
+      // Replays retain the request time, and verified DOM reads retain the
+      // last actual change time. A repeated read alone cannot win a race.
       if (runtime.settings?.enabled && routeToken?.chain === chain.id && routeToken.address === address) {
-        const snapshot = Tango.GMGN.readVerifiedCurrentTokenSnapshot?.(routeToken);
+        const snapshot = Tango.GMGN.readVerifiedCurrentTokenSnapshot?.(routeToken, { allowMarketCapOnly: true });
         const live = normalizeObservationDimensions(snapshot?.quote, maxAgeMs, false);
         if (snapshot?.token?.chain === chain.id && snapshot.token.address === address
           && trustedCachedObservation(live, chain.id, address, maxAgeMs, false)
-          && acceptedTokenObservation(live, snapshot.token, maxAgeMs)) {
-          cachedQuote = preferObservationDimensions(cachedQuote, live);
+          && (acceptedTokenObservation(live, snapshot.token, maxAgeMs) || verifiedCapOnly(snapshot, live))) {
+          cachedQuote = newerNetworkObservation(cachedQuote, live)
+            ? currentNetworkObservation(cachedQuote) : preferObservationDimensions(cachedQuote, live);
         } else {
           const current = runtime.current;
           const previousHeader = current?.token?.chain === chain.id && current.token.address === address
@@ -522,7 +569,8 @@
           // completes. Keep its fresh quote; never extend its observation time.
           if (previousHeader?.source === 'GMGN' && Number(previousHeader.priceUsd) > 0
             && trustedCachedObservation(previousHeader, chain.id, address, maxAgeMs, false)) {
-            cachedQuote = preferObservationDimensions(cachedQuote, previousHeader);
+            cachedQuote = newerNetworkObservation(cachedQuote, previousHeader)
+              ? currentNetworkObservation(cachedQuote) : preferObservationDimensions(cachedQuote, previousHeader);
           }
         }
       }
@@ -670,6 +718,7 @@
     runtime.state = data.state;
     runtime.settings = data.settings;
     runtime.quickBuyAuthoritativelyDisabled = runtime.settings?.enabled === false;
+    host.setAttribute('data-tango-quotes-active', String(Boolean(runtime.settings?.enabled && runtime.state?.initialized)));
     runtime.quickBuySettingsPending = false;
     const becameReady = runtime.settings.enabled === true
       && runtime.state.initialized === true
@@ -680,7 +729,7 @@
       previousSettings.showListQuickBuy !== runtime.settings.showListQuickBuy ||
       previousSettings.language !== runtime.settings.language ||
       Number(previousChainSettings?.buyPresets?.[0]) !== Number(currentChainSettings?.buyPresets?.[0])
-      || (combinedTrench() && JSON.stringify(previousSettings.chainSettings || previousSettings.chains)
+      || ((combinedTrench() || embeddedTrench()) && JSON.stringify(previousSettings.chainSettings || previousSettings.chains)
         !== JSON.stringify(runtime.settings.chainSettings || runtime.settings.chains))
     );
     const quickBuyShouldBeActive = Boolean(((chain && currentChainSettings) || combinedTrench())
@@ -774,6 +823,7 @@
     const tag = String(node.tagName || '').toUpperCase();
     if (tag === 'BODY' || tag === 'HTML' || paperQuickBuyMutationNode(node)) return [];
     const tokenItem = '[data-sentry-element="SimulateLinkByConfig"][data-sentry-source-file="TokenItem.tsx"]';
+    const tokenView = '[data-sentry-component="TokenItemView"]';
     const card = '[class~="group/a"]';
     const slot = '.BuyButton-continer';
     const roots = new Set();
@@ -781,18 +831,18 @@
       if (candidate && !paperQuickBuyMutationNode(candidate)) roots.add(candidate);
     };
     const isStructuralRoot = Boolean(
-      node.matches?.(tokenItem) || node.matches?.(card) || node.matches?.(slot)
+      node.matches?.(tokenItem) || node.matches?.(tokenView) || node.matches?.(card) || node.matches?.(slot)
     );
     if (isStructuralRoot) add(node);
-    if (includeAncestors) add(node.closest?.(tokenItem) || node.closest?.(card) || node.closest?.(slot));
+    if (includeAncestors) add(node.closest?.(tokenItem) || node.closest?.(tokenView) || node.closest?.(card) || node.closest?.(slot));
     if (includeDescendants && !isStructuralRoot) {
       const descendants = (selector) => [...(node.querySelectorAll?.(selector) || [])]
         .filter((candidate) => !paperQuickBuyMutationNode(candidate));
-      const preferred = descendants(tokenItem);
+      const preferred = [...descendants(tokenItem), ...descendants(tokenView)];
       const cards = preferred.length ? [] : descendants(card);
       const fallback = preferred.length ? preferred : (cards.length ? cards : descendants(slot));
       fallback.forEach(add);
-      if (!roots.size) add(node.querySelector?.(tokenItem) || node.querySelector?.(card) || node.querySelector?.(slot));
+      if (!roots.size) add(node.querySelector?.(tokenItem) || node.querySelector?.(tokenView) || node.querySelector?.(card) || node.querySelector?.(slot));
     }
     return [...roots];
   }
@@ -864,14 +914,16 @@
       Tango.GMGN.clearPositionBadges?.();
       return;
     }
+    const embedded = embeddedTrench();
     Tango.GMGN.syncPositionBadges?.((token, readCardQuote) => {
       if (!Tango.Chains.validateAddress(token?.chain, token?.address)) return null;
       const position = runtime.state.positions[Tango.Engine.positionKey(token.chain, token.address)];
       if (!position || !(Number(position.quantity) > 0)) return null;
       const cardQuote = readCardQuote();
       Tango.GMGN.rememberTrenchSnapshot?.({ token, quote: cardQuote });
-      const quote = resolvePaperTradeQuote(token, cardQuote, { position });
-      const mark = Tango.Engine.markPosition(position, quote || undefined, combinedTrench() ? freshNativePrice(token.chain) : currentNativePriceUsd());
+      const quote = resolvePaperTradeQuote(token, cardQuote, { position, embeddedBadge: embedded });
+      const mark = Tango.Engine.markPosition(position, quote || undefined,
+        combinedTrench() || embedded ? freshNativePrice(token.chain) : currentNativePriceUsd());
       if (!(Number.isFinite(mark.valueNative) && mark.valueNative >= 0)) return null;
       const symbol = Tango.Chains.get(token.chain).nativeSymbol;
       const label = language().toLowerCase().startsWith('zh') ? '持仓' : 'Holding';
@@ -951,12 +1003,21 @@
       clearQuickBuyButtons();
       return;
     }
+    if (embeddedTrench()) {
+      for (const id of combinedQuoteChains) ensureNativePrice({ token: { chain: id }, quote: {} }, routeCapture);
+    }
     const previousCurrent = runtime.current;
     const previousKey = previousCurrent?.token
       ? Tango.Engine.positionKey(previousCurrent.token.chain, previousCurrent.token.address) : '';
     const observedCurrent = await Tango.GMGN.readCurrentToken();
     if (!routeCaptureIsCurrent(routeCapture)) return;
-    runtime.current = Tango.GMGN.resolveCurrentTokenRead(runtime.current, observedCurrent);
+    const latest = runtime.current;
+    runtime.current = Tango.GMGN.resolveCurrentTokenRead(latest, observedCurrent);
+    if (latest?.token?.chain === chain.id && runtime.current?.token?.chain === chain.id
+      && latest.token.address === runtime.current.token.address
+      && latest.quote !== runtime.current.quote && retainNewerValuation(latest.quote, runtime.current.quote)) {
+      runtime.current.quote = latest.quote;
+    }
     if (runtime.current?.token?.chain !== chain.id) runtime.current = null;
     if (runtime.current) {
       runtime.current.quote.nativePriceUsd = freshNativePrice(chain.id);
@@ -967,6 +1028,12 @@
         && Tango.Chains.validateAddress(chain.id, currentAddress)
         && Tango.Chains.normalizeAddress(chain.id, observedAddress)
           === Tango.Chains.normalizeAddress(chain.id, currentAddress);
+      // Only an independently bound detail header can refresh the durable
+      // cache. A page message or a placeholder returned mid-navigation cannot.
+      if (observedTokenMatchesCurrent && observedCurrent.token.metadataSource === 'GMGN_DETAIL'
+        && observedCurrent.token.metadataVerified === true && observedCurrent.quote?.source === 'GMGN') {
+        refreshDetailDisplayQuote();
+      }
       if (currentPosition() && observedTokenMatchesCurrent) {
         runtime.state = await Tango.Store.updatePositionMetadata(observedCurrent.token);
         if (!routeCaptureIsCurrent(routeCapture)) return;
@@ -1018,7 +1085,12 @@
 
   function ensureNativePrice(context, routeCapture = captureRoute()) {
     if (runtime.extensionInvalidated) return;
-    const chain = context?.token ? executionChain(context.token) : activeChain();
+    const embeddedOrder = embeddedOrders.has(context?.token);
+    if (embeddedOrder && !embeddedRefreshIsCurrent(context.token)) return;
+    const embeddedRate = embeddedOrder || (context?.token?.address == null && context?.token?.tokenAddress == null
+      && combinedQuoteChains.has(context?.token?.chain) && embeddedTrench());
+    const chain = embeddedRate ? Tango.Chains.get(context.token.chain)
+      : context?.token ? executionChain(context.token) : activeChain();
     if (!chain || (context && context.token?.chain !== chain.id)) return;
     const cached = freshNativePrice(chain.id);
     if (cached > 0) {
@@ -1032,15 +1104,16 @@
     const request = sendContentMessage({ type: 'TANGO_GET_NATIVE_PRICE', chain: chain.id })
       .then((response) => {
         const price = Number(response?.price || 0);
-        if (!(price > 0)) return;
+        if (!(price > 0) || (embeddedOrder && !embeddedRefreshIsCurrent(context.token))) return;
         rememberNativePrice(chain.id, price, Number(response?.observedAt || 0));
-        if (routeCaptureIsCurrent(routeCapture) && (activeChain()?.id === chain.id || combinedTrench())) {
+        if (routeCaptureIsCurrent(routeCapture)
+          && (activeChain()?.id === chain.id || combinedTrench() || (embeddedRate && embeddedTrench()))) {
           if (runtime.current?.token?.chain === chain.id) {
-            runtime.current.quote.nativePriceUsd = price;
+            runtime.current.quote.nativePriceUsd = freshNativePrice(chain.id);
             runtime.current.quote.nativePriceObservedAt = runtime.nativePriceObservedAt.get(chain.id);
           }
           queueRender();
-          queueImmediateCurrentCalibration(routeCapture);
+          if (activeChain()?.id === chain.id) queueImmediateCurrentCalibration(routeCapture);
         }
       })
       .catch(() => null)
@@ -1088,6 +1161,54 @@
     const observedAt = Number(value || 0);
     return Number.isSafeInteger(observedAt) && observedAt > 0
       && observedAt - Date.now() <= 5_000 && Date.now() - observedAt <= maxAgeMs;
+  }
+
+  function verifiedCapOnly(snapshot, normalizedQuote) {
+    return snapshot?.token?.metadataVerified === true
+      && snapshot.token.metadataSource === 'GMGN_DETAIL'
+      && snapshot.quote?.source === 'GMGN' && snapshot.quote.marketCapSource === 'GMGN'
+      && Number(snapshot.quote.priceUsd) === 0 && snapshot.quote.priceProvenance === ''
+      && Number(normalizedQuote?.marketCapUsd) > 0
+      && freshObservationTime(snapshot.quote.marketCapObservedAt, Number(Tango.QUOTE_STALE_MS || 15_000));
+  }
+
+  function valuationTime(normalized) {
+    return Math.max(Number(normalized?.priceObservedAt || 0), Number(normalized?.marketCapObservedAt || 0));
+  }
+
+  function newerNetworkObservation(normalized, header) {
+    const at = valuationTime(normalized);
+    if (!at || at > Date.now() || at <= valuationTime(header)) return false;
+    return (normalized.priceObservedAt === at && normalized.priceSource === 'GMGN_NETWORK')
+      || (normalized.marketCapObservedAt === at && normalized.marketCapSource === 'GMGN_NETWORK');
+  }
+
+  function currentNetworkObservation(quote) {
+    // Page replay may merge two independent updates. Never treat a new
+    // network MC as evidence that a price from a previous tick is current.
+    // A single batch must keep both fields for the coherence checks below.
+    if (!['GMGN_NETWORK', 'GMGN'].includes(quote?.priceSource)
+      || !['GMGN_NETWORK', 'GMGN'].includes(quote.marketCapSource)
+      || !quote.priceObservedAt || !quote.marketCapObservedAt
+      || quote.priceObservedAt === quote.marketCapObservedAt
+      || (quote.priceObservationId && quote.priceObservationId === quote.marketCapObservationId)) return quote;
+    const newer = quote.priceObservedAt > quote.marketCapObservedAt
+      ? { ...quote, marketCapUsd: 0, observedAt: quote.priceObservedAt }
+      : { ...quote, priceUsd: 0, priceProvenance: '', observedAt: quote.marketCapObservedAt };
+    return preferObservationDimensions(quote, newer);
+  }
+
+  function retainNewerValuation(previous, next) {
+    const current = normalizeObservationDimensions(previous);
+    if (!valuationTime(current)) return false;
+    const incoming = normalizeObservationDimensions(next);
+    if (incoming?.source === 'DEXSCREENER') {
+      return current.priceUsd > 0 && current.priceSource.startsWith('GMGN');
+    }
+    if (current.source === 'DEXSCREENER' && valuationTime(incoming)) return false;
+    return valuationTime(current) > valuationTime(incoming)
+      || (incoming?.priceObservedAt > 0 && incoming.priceObservedAt < current.priceObservedAt)
+      || (incoming?.marketCapObservedAt > 0 && incoming.marketCapObservedAt < current.marketCapObservedAt);
   }
 
   function normalizeObservationDimensions(candidate, maxAgeMs = Number(Tango.QUOTE_STALE_MS || 15_000), allowDex = true) {
@@ -1161,27 +1282,57 @@
 
   function ensureTokenQuote(context, routeCapture = captureRoute()) {
     if (runtime.extensionInvalidated) return;
-    const chain = activeChain();
+    const embeddedOrder = embeddedOrders.has(context?.token);
+    if (embeddedOrder && !embeddedRefreshIsCurrent(context.token)) return;
+    const chain = embeddedOrder ? Tango.Chains.get(context.token.chain) : activeChain();
     if (!routeCaptureIsCurrent(routeCapture) || !chain || context?.token?.chain !== chain.id
       || !context?.token?.address) return;
     const address = context.token.address;
     const requestKey = gmgnQuoteKey(chain.id, address);
-    const persistentQuote = freshPersistentGmgnQuote(chain.id, address);
-    if (acceptedTokenObservation(persistentQuote, context.token)) {
+    const persistentQuote = normalizeObservationDimensions(freshPersistentGmgnQuote(chain.id, address));
+    if (acceptedTokenObservation(persistentQuote, context.token)
+      && trustedCachedObservation(persistentQuote, chain.id, Tango.Chains.normalizeAddress(chain.id, address),
+        Number(Tango.QUOTE_STALE_MS || 15_000))) {
       mergeQuote(context, persistentQuote);
       queueRender();
       return;
     }
     if (Date.now() < Number(runtime.quoteRetryAt.get(requestKey) || 0)) return;
     const requestIsCurrent = () => routeCaptureIsCurrent(routeCapture)
-      && activeChain()?.id === chain.id
+      && (embeddedOrder ? embeddedRefreshIsCurrent(context.token) : activeChain()?.id === chain.id)
       && context?.token?.chain === chain.id
       && context?.token?.address === address;
     sharedQuoteRequest({ type: 'TANGO_GET_TOKEN_QUOTE', chain: context.token.chain, address }, 1500)
       .then((response) => {
         if (!requestIsCurrent()) return;
         const quote = response?.quote;
-        if (!acceptedTokenObservation(quote, context.token)) {
+        if (embeddedOrder) {
+          // A sibling trench does not own the detail panel. Only accept a fresh,
+          // explicitly bound GMGN observation into the matching display cache.
+          // A provider response without identity cannot inherit it from the request.
+          const maxAge = Number(Tango.QUOTE_STALE_MS || 15_000);
+          const keyAddress = Tango.Chains.normalizeAddress(chain.id, address);
+          const observation = normalizeObservationDimensions(quote, maxAge, false);
+          if (response?.ok === false || !acceptedTokenObservation(observation, context.token)
+            || !trustedCachedObservation(observation, chain.id, keyAddress, maxAge, false)
+            || (quote.tokenAddress != null && (!Tango.Chains.validateAddress(chain.id, quote.tokenAddress)
+              || Tango.Chains.normalizeAddress(chain.id, quote.tokenAddress) !== keyAddress))) {
+            runtime.quoteRetryAt.set(requestKey, Date.now() + 15_000);
+            return;
+          }
+          runtime.quoteRetryAt.delete(requestKey);
+          const previous = normalizeObservationDimensions(runtime.gmgnQuotes.get(requestKey), maxAge, false);
+          if (retainNewerValuation(previous, observation)) return;
+          const merged = normalizeObservationDimensions(Tango.GMGNQuotes.mergeObservation(previous, observation), maxAge, false);
+          if (trustedCachedObservation(merged, chain.id, keyAddress, maxAge, false)) {
+            runtime.gmgnQuotes.set(requestKey, merged);
+            queueRender();
+          }
+          return;
+        }
+        if (!acceptedTokenObservation(quote, context.token)
+          || !trustedCachedObservation(normalizeObservationDimensions(quote), chain.id,
+            Tango.Chains.normalizeAddress(chain.id, address), Number(Tango.QUOTE_STALE_MS || 15_000))) {
           runtime.quoteRetryAt.set(requestKey, Date.now() + 15_000);
           return;
         }
@@ -1224,15 +1375,19 @@
     const key = gmgnQuoteKey(chain, normalizedAddress);
     const maxAgeMs = Number(Tango.QUOTE_STALE_MS || 15_000);
     const normalized = normalizeObservationDimensions(quote, maxAgeMs);
-    const persistent = normalizeObservationDimensions(
-      Tango.GMGNQuotes.mergeObservation(runtime.persistentGmgnQuotes.get(key), normalized),
-      maxAgeMs
-    );
+    // Fresh one-sided header observations must not pick up the other side
+    // from the previous tick. Retain independently verified metadata/supply.
+    const mergeCache = (previous, next) => {
+      const merged = Tango.GMGNQuotes.mergeObservation(previous, next);
+      const preferHeader = normalized?.source === 'GMGN' && valuationTime(normalized) > 0
+        && !retainNewerValuation(previous, normalized);
+      return normalizeObservationDimensions(preferHeader
+        ? preferObservationDimensions(merged, normalized) : merged, maxAgeMs);
+    };
+    const persistent = mergeCache(runtime.persistentGmgnQuotes.get(key), normalized);
     if (!trustedCachedObservation(persistent, chain, normalizedAddress, maxAgeMs)) return null;
     runtime.persistentGmgnQuotes.set(key, persistent);
-    const display = normalizeObservationDimensions(
-      Tango.GMGNQuotes.mergeObservation(runtime.gmgnQuotes.get(key), persistent), maxAgeMs
-    );
+    const display = mergeCache(runtime.gmgnQuotes.get(key), persistent);
     if (trustedCachedObservation(display, chain, normalizedAddress, maxAgeMs)) {
       runtime.gmgnQuotes.set(key, display);
     }
@@ -1269,13 +1424,7 @@
   function mergeQuote(context, quote) {
     if (!quote) return context.quote;
     const chain = context.token?.chain;
-    // Do not replace the live header with a secondary-pool DEX quote while
-    // its factual GMGN USD price is fresh. Stale/missing prices still refresh.
-    if (String(quote.source || '').toUpperCase() === 'DEXSCREENER') {
-      const current = normalizeObservationDimensions(context.quote);
-      if (Number(current?.priceUsd) > 0
-        && String(current.priceSource || '').toUpperCase().startsWith('GMGN')) return context.quote;
-    }
+    if (retainNewerValuation(context.quote, quote)) return context.quote;
     const nativePriceUsd = freshNativePrice(chain);
     const validationContext = persistedQuoteContext(context.token);
     const trustedMarketCap = trustedMarketCapObservation(quote, validationContext);
@@ -1292,7 +1441,6 @@
       };
     };
     context.quote = {
-      ...context.quote,
       ...quote,
       priceUsd: Number(quote.priceUsd || 0),
       marketCapUsd: Number(quote.marketCapUsd || 0),
@@ -1442,12 +1590,12 @@
     if (!chain || token?.chain !== chain.id || !Tango.Chains.validateAddress(chain.id, address)) return;
     const normalizedAddress = Tango.Chains.normalizeAddress(chain.id, address);
     const routeCapture = captureRoute();
-    const currentMatches = runtime.current?.token?.chain === chain.id
+    const currentMatches = !embeddedOrders.has(token) && runtime.current?.token?.chain === chain.id
       && Tango.Chains.validateAddress(chain.id, runtime.current.token.address)
       && Tango.Chains.normalizeAddress(chain.id, runtime.current.token.address) === normalizedAddress;
     const context = currentMatches ? runtime.current : {
-      token: { ...token, chain: chain.id, address: normalizedAddress },
-      quote: cachedGmgnQuote(chain.id, normalizedAddress) || positionQuote(persistedQuoteContext(token)) || {}
+      token: embeddedOrders.has(token) ? token : { ...token, chain: chain.id, address: normalizedAddress },
+      quote: { ...(cachedGmgnQuote(chain.id, normalizedAddress) || positionQuote(persistedQuoteContext(token))) }
     };
     Promise.resolve().then(() => ensureTokenQuote(context, routeCapture)).catch(() => null);
     Promise.resolve().then(() => ensureNativePrice(context, routeCapture)).catch(() => null);
@@ -1472,26 +1620,28 @@
   function preferObservationDimensions(merged, candidate) {
     if (!merged || !candidate) return merged;
     const preferred = { ...merged };
-    for (const [valueField, timeField, sourceField] of [
-      ['priceUsd', 'priceObservedAt', 'priceSource'],
-      ['marketCapUsd', 'marketCapObservedAt', 'marketCapSource'],
-      ['liquidityUsd', 'liquidityObservedAt', 'liquiditySource']
+    for (const [valueField, timeField, sourceField, idField] of [
+      ['priceUsd', 'priceObservedAt', 'priceSource', 'priceObservationId'],
+      ['marketCapUsd', 'marketCapObservedAt', 'marketCapSource', 'marketCapObservationId'],
+      ['liquidityUsd', 'liquidityObservedAt', 'liquiditySource', 'liquidityObservationId']
     ]) {
       if (!(Number.isFinite(Number(candidate[valueField])) && Number(candidate[valueField]) > 0)) continue;
       preferred[valueField] = Number(candidate[valueField]);
       preferred[timeField] = Number(candidate[timeField] || candidate.observedAt || 0);
       preferred[sourceField] = String(candidate[sourceField] || candidate.source || '');
+      preferred[idField] = String(candidate[idField] || candidate.observationId || '');
     }
     if (Number.isFinite(Number(candidate.totalSupply)) && Number(candidate.totalSupply) > 0) {
       preferred.totalSupply = Number(candidate.totalSupply);
       preferred.totalSupplyObservedAt = Number(candidate.totalSupplyObservedAt || candidate.observedAt || 0);
       preferred.totalSupplySource = String(candidate.totalSupplySource || candidate.supplySource || '');
       preferred.totalSupplyObservationSource = String(candidate.totalSupplyObservationSource || candidate.source || '');
+      preferred.totalSupplyObservationId = String(candidate.totalSupplyObservationId || candidate.observationId || '');
     }
     if (!(Number(candidate.priceUsd) > 0) && Number(candidate.marketCapUsd) > 0) {
       // A new DOM cap cannot be paired with an unrelated cached unit price.
       preferred.priceUsd = 0; preferred.priceObservedAt = 0;
-      preferred.priceSource = ''; preferred.priceProvenance = '';
+      preferred.priceSource = ''; preferred.priceProvenance = ''; preferred.priceObservationId = '';
     }
     if (Number(candidate.priceUsd) > 0 && !(Number(candidate.marketCapUsd) > 0)) {
       // A new DOM price cannot be paired with an unrelated older cached market cap.
@@ -1524,7 +1674,8 @@
   }
 
   function resolvePaperTradeQuote(token, candidate, options = {}) {
-    const chain = executionChain(token);
+    const chain = options.embeddedBadge === true && embeddedTrench()
+      ? Tango.Chains.get(token?.chain) : executionChain(token);
     const address = token?.address || token?.tokenAddress;
     if (!chain || token?.chain !== chain.id || !Tango.Chains.validateAddress(chain.id, address)) return null;
     const normalizedAddress = Tango.Chains.normalizeAddress(chain.id, address);
@@ -1572,12 +1723,29 @@
     const freshExact = trustedCachedObservation(
       normalizedExact, chain.id, normalizedAddress, Number(Tango.QUOTE_STALE_MS || 15_000)
     ) ? normalizedExact : null;
+    // Display-only observations cannot enter Store. They can still veto an
+    // older durable mark until the same token has a verified observation.
+    if (persistenceOnly && candidateIsTrusted && valuationTime(freshExact)
+      && retainNewerValuation(candidate, freshExact)) return null;
     const cardRuleSupply = token?.metadataVerified === true && token?.metadataSource === 'GMGN_TRENCH'
       ? Number(Tango.Supply.ruleSupply(chain.id, token.launchpad, token.launchMode)) : 0;
     const conflictingExactSupply = [position, freshExact].some(observation =>
       ['GMGN_EXACT', 'GMGN_NETWORK_EXACT'].includes(String(observation?.supplySource || observation?.totalSupplySource || ''))
       && Number(observation.totalSupply) > 0 && Number(observation.totalSupply) !== cardRuleSupply);
-    const preferTrenchMarketCap = candidateSource === 'GMGN_TRENCH' && cardRuleSupply > 0
+    const cardCandidate = candidateSource === 'GMGN_TRENCH' && candidateIdentityMatches
+      && Number(candidate?.marketCapUsd) > 0;
+    const fresherThanCard = cardCandidate && valuationTime(freshExact) > Number(boundCandidate?.marketCapObservedAt || 0)
+      && freshExact?.source !== 'DEXSCREENER';
+    const detailCandidate = candidateSource === 'GMGN' && candidateIdentityMatches
+      && (token?.metadataSource === 'GMGN_DETAIL' || candidate?.priceSource === 'GMGN'
+        || candidate?.marketCapSource === 'GMGN') && (Number(candidate?.marketCapUsd) > 0 || Number(candidate?.priceUsd) > 0);
+    // A known, frozen quote is different from a newly issued token without
+    // any observation. Do not turn it into a synthetic launch-price order.
+    const invalidCardUnit = candidateSource === 'GMGN_TRENCH' && candidateIdentityMatches && candidate?.invalidMarketCap === true;
+    if (!persistenceOnly && (cardCandidate || invalidCardUnit || (detailCandidate && !candidateFresh && options.buy === true))
+      && !valuationTime(boundCandidate) && !valuationTime(freshExact)
+      && (options.buy === true || !position?.tokenAddress)) return null;
+    const preferTrenchMarketCap = cardCandidate && !fresherThanCard && cardRuleSupply > 0
       && Number(boundCandidate?.marketCapUsd) > 0 && !candidateHasFactualPrice && !conflictingExactSupply;
     const normallyMerged = freshExact && boundCandidate
       ? Tango.GMGNQuotes.mergeObservation(freshExact, boundCandidate)
@@ -1588,7 +1756,8 @@
       && String(freshExact.marketCapSource || freshExact.source || '').toUpperCase() !== 'GMGN'
       && Number(boundCandidate?.priceObservedAt || boundCandidate?.observedAt || 0)
         > Number(freshExact.marketCapObservedAt || freshExact.observedAt || 0);
-    const merged = preferTrenchMarketCap ? boundCandidate
+    const newerNetwork = fresherThanCard || (detailCandidate && newerNetworkObservation(freshExact, boundCandidate));
+    const merged = newerNetwork ? currentNetworkObservation(freshExact) : preferTrenchMarketCap ? boundCandidate
       : (options.preferCandidate === true || liveDomPriceOverridesStaleNetworkCap) && boundCandidate
         ? preferObservationDimensions(normallyMerged, boundCandidate)
         : normallyMerged;
@@ -1652,7 +1821,8 @@
         chain.id, boundPosition.launchpad, boundPosition.launchMode))
       ? Number(boundPosition.totalSupply) : 0;
     const sameRuleObservation = Number(local.priceObservedAt || local.observedAt) > 0
-      && Number(local.priceObservedAt || local.observedAt) === Number(local.marketCapObservedAt || local.observedAt)
+      && (Number(local.priceObservedAt || local.observedAt) === Number(local.marketCapObservedAt || local.observedAt)
+        || (local.priceObservationId && local.priceObservationId === local.marketCapObservationId))
       && String(local.priceSource || local.source) === String(local.marketCapSource || local.source);
     const exactCoherenceSupply = localExactSupply || positionExactSupply
       || (sameRuleObservation ? verifiedRuleSupply || positionRuleCoherenceSupply : 0);
@@ -2002,7 +2172,7 @@
       if (trustedCachedObservation(normalized, chain.id, address, Number(Tango.QUOTE_STALE_MS || 15_000))) {
         const token = currentMatches ? runtime.current.token : { ...position, address };
         const resolved = resolvePaperTradeQuote(token, normalized, { position });
-        const observedCap = resolved?.valuationSource === 'CARD_MARKET_CAP_FALLBACK_SUPPLY'
+        const observedCap = ['CARD_MARKET_CAP_FALLBACK_SUPPLY', 'OBSERVED_MARKET_CAP'].includes(resolved?.valuationSource)
           && ['GMGN', 'GMGN_TRENCH', 'GMGN_DETAIL', 'GMGN_NETWORK'].includes(String(resolved.marketCapSource || '').toUpperCase())
           && Number(resolved.marketCapObservedAt) > 0;
         if (observedCap && Tango.Engine.validateQuote(resolved, Date.now(), undefined, position,
@@ -2062,6 +2232,19 @@
       quote: context?.quote ? { ...context.quote } : context?.quote
     };
     const routeCapture = captureRoute();
+    if (clickContext.embeddedCombined === true) {
+      const { token, quote, amountChain, validate, actionId } = clickContext;
+      if (!embeddedTrench() || !actionId || !token || !Tango.Chains.validateAddress(token.chain, token.address)
+        || amountChain !== token.chain || !liveEmbeddedBinding(validate)
+        || (quote?.chain != null && quote.chain !== token.chain)
+        || [token.tokenAddress, quote?.address, quote?.tokenAddress].some(value => value != null
+          && (!Tango.Chains.validateAddress(token.chain, value)
+            || Tango.Chains.normalizeAddress(token.chain, value) !== Tango.Chains.normalizeAddress(token.chain, token.address)))) {
+        return showToast(t('invalidQuote'), 'error');
+      }
+      embeddedOrders.set(token, { chain: token.chain, address: token.address, route: routeCapture, validate });
+      combinedQuoteChains.add(token.chain);
+    }
     const chain = executionChain(clickContext.token);
     if (!chain || clickContext.token?.chain !== chain.id) return showToast(t('unsupportedChain'), 'error');
     let amountNative = Number(clickContext.amountNative ?? clickContext.amountSol);
@@ -2120,7 +2303,7 @@
       if (!chain || order.token?.chain !== chain.id) throw new Error('unsupportedChain');
       if (!(order.amountNative > 0)) throw new Error('invalidAmount');
       if (order.amountNative > Number(runtime.state.accounts[chain.id]?.cashBalanceNative || 0)) throw new Error('insufficientBalance');
-      order.quote = resolvePaperTradeQuote(context?.token, context?.quote);
+      order.quote = resolvePaperTradeQuote(context?.token, context?.quote, { buy: true });
       if (routeMatchesDetailToken(order.token) && (!order.quote || requiresConfirmation())) {
         if (!order.quote && entryDetailNeedsRead(context)) {
           context = await readEntryDetailContext(context, routeCapture);
@@ -2128,6 +2311,15 @@
           order.token = context.token;
         }
         order.quote = resolveCommitPaperTradeQuote(order, null, routeCapture, context?.quote);
+      }
+      if (!order.quote && ['GMGN_TRENCH', 'GMGN'].includes(context?.quote?.source)
+        && (Number(context.quote.marketCapUsd) > 0 || Number(context.quote.priceUsd) > 0)
+        && !freshObservationTime(context.quote.source === 'GMGN_TRENCH'
+          ? context.quote.marketCapObservedAt ?? context.quote.observedAt : context.quote.observedAt,
+          Number(Tango.QUOTE_STALE_MS || 15_000))) {
+        // Request original observations only. A later replay never auto-trades.
+        window.postMessage({ source: 'TANGO_PAPER_CONTENT', type: 'REQUEST_QUOTES' }, '*');
+        throw new Error('staleQuote');
       }
       if (!order.quote) throw new Error('invalidQuote');
       refreshPaperQuoteInBackground(order.token);
@@ -2158,7 +2350,8 @@
 
   function resolveCommitPaperTradeQuote(order, position, routeCapture, candidate = order?.quote) {
     if (!routeCaptureIsCurrent(routeCapture)) return null;
-    if (position && !Tango.GMGN._isTokenDetailPage?.()) {
+    if (position && (!Tango.GMGN._isTokenDetailPage?.() || (embeddedOrders.has(order?.token)
+      && !routeMatchesDetailToken(order?.token)))) {
       const token = order?.token;
       const snapshot = Tango.GMGN.readTrenchSnapshot?.(token?.chain, token?.address);
       const address = snapshot?.token?.address;
@@ -2169,13 +2362,15 @@
         && Tango.Chains.normalizeAddress(token.chain, address) === Tango.Chains.normalizeAddress(token.chain, token.address)
         && observedAt > 0 && observedAt <= Date.now() + 5000
         && Date.now() - observedAt <= Number(Tango.QUOTE_STALE_MS || 15000)) {
-        return resolvePaperTradeQuote(snapshot.token, snapshot.quote, { position });
+        // A snapshot supplies data, never authority to trade a foreign chain.
+        // Keep using the original live card binding validated above.
+        return resolvePaperTradeQuote(embeddedOrders.has(token) ? token : snapshot.token, snapshot.quote, { position });
       }
     }
     // A sell confirmation can outlive or lag a factual quote. Resolve the
     // position's paper exit again instead of pinning its preview. Buys retain their
     // existing stale-preview protection; provisional estimates keep their value.
-    const resolveOptions = position ? { position } : {};
+    const resolveOptions = position ? { position } : { buy: true };
     const fallback = position
       ? resolvePaperTradeQuote(order?.token, candidate, resolveOptions)
       : order?.quote || resolvePaperTradeQuote(order?.token, candidate, resolveOptions);
@@ -2191,12 +2386,7 @@
     const maxAgeMs = Number(Tango.QUOTE_STALE_MS || 15_000);
     const normalizedQuote = normalizeObservationDimensions(snapshot.quote, maxAgeMs);
     const expectedAddress = Tango.Chains.normalizeAddress(order.token.chain, order.token.address);
-    const boundMarketCapOnly = snapshot.token.metadataVerified === true
-      && snapshot.token.metadataSource === 'GMGN_DETAIL'
-      && snapshot.quote.source === 'GMGN' && snapshot.quote.marketCapSource === 'GMGN'
-      && Number(snapshot.quote.priceUsd) === 0 && snapshot.quote.priceProvenance === ''
-      && Number(normalizedQuote?.marketCapUsd) > 0
-      && freshObservationTime(snapshot.quote.marketCapObservedAt, maxAgeMs);
+    const boundMarketCapOnly = verifiedCapOnly(snapshot, normalizedQuote);
     if (snapshot.quote?.chain !== order.token.chain
       || !Tango.Chains.validateAddress(order.token.chain, quoteAddress)
       || Tango.Chains.normalizeAddress(order.token.chain, quoteAddress) !== expectedAddress
@@ -2241,7 +2431,7 @@
       orderKey: `${order.token.chain}:${order.token.address || ''}:${order.amountNative}`,
       title: t('simulatedBuy'),
       rows: [
-        [t('token'), order.token.symbol], [t('investment'), Tango.Format.native(order.amountNative, chain.nativeSymbol, language())],
+        [t('token'), confirmationSymbol(order.token)], [t('investment'), Tango.Format.native(order.amountNative, chain.nativeSymbol, language())],
         ...valuationRows,
         [t('slippage'), Tango.Format.percent(runtime.settings.slippageBps / 100, language())],
         [t('tradingFee'), Tango.Format.native(fee, chain.nativeSymbol, language())],
@@ -2254,9 +2444,12 @@
     render();
   }
 
+  function confirmationSymbol(token) {
+    return embeddedOrders.has(token) ? token.symbol + ' · ' + token.chain.toUpperCase() : token.symbol;
+  }
+
   async function commitBuy(order, routeCapture = captureRoute()) {
-    if (paperExecutionDisabled() || !routeCaptureIsCurrent(routeCapture)) return;
-    if (runtime.tradePending) return;
+    if (paperExecutionDisabled() || !routeCaptureIsCurrent(routeCapture) || runtime.tradePending) return false;
     runtime.tradePending = true;
     let committed = false;
     try {
@@ -2284,6 +2477,7 @@
     if (committed) {
       followQuickBuyDetail(order, routeCapture).catch(() => showToast(t('openTokenFailed'), 'error'));
     }
+    return committed;
   }
 
   function entryDetailNeedsRead(context) {
@@ -2340,7 +2534,7 @@
         const provisionalNote = order.quote.provisional === true ? t('provisionalQuote') : undefined;
         runtime.modal = {
           type: 'confirm', title: t('simulatedSell'),
-          rows: [[t('token'), order.token.symbol], [t('amount'), `${order.breakeven ? Tango.Format.number(percent, language(), 2) : percent}%`], valuationRow],
+          rows: [[t('token'), confirmationSymbol(order.token)], [t('amount'), `${order.breakeven ? Tango.Format.number(percent, language(), 2) : percent}%`], valuationRow],
           note: [provisionalNote,
             order.breakeven ? t('breakevenRecalculated') : ''].filter(Boolean).join(' ') || undefined,
           allowSessionSuppress: true,
@@ -2370,8 +2564,7 @@
   }
 
   async function commitSell(order, routeCapture = captureRoute()) {
-    if (paperExecutionDisabled() || !routeCaptureIsCurrent(routeCapture)) return;
-    if (runtime.tradePending) return;
+    if (paperExecutionDisabled() || !routeCaptureIsCurrent(routeCapture) || runtime.tradePending) return false;
     runtime.tradePending = true;
     try {
       if (!routeCaptureIsCurrent(routeCapture) || !executionChain(order.token)) throw new Error('unsupportedChain');
@@ -2390,9 +2583,11 @@
       const displayedPercent = order.breakeven && Number.isFinite(result.executedPercent)
         ? Tango.Format.number(result.executedPercent, language(), 2) : order.percent;
       showToast(`${t('sellSuccess')} · ${displayedPercent}% ${order.token.symbol}`, 'success');
+      return true;
     } catch (error) {
       recoverRejectedSellQuote('sell-commit', order.token, order.quote, error);
       runtime.modal = null; showToast(t(error.message), 'error');
+      return false;
     }
     finally { runtime.tradePending = false; }
   }
@@ -2622,7 +2817,7 @@
     const pnl = Number(Tango.ChainView.daily(runtime.state, activeChain()?.id)[key]?.native || 0);
     const pnlMoney = accountMoney(pnl, true);
     return `<div class="tango-bar tango-card ${esc(runtime.settings.pnlBarPosition)} ${collapsed ? 'collapsed' : ''}" style="${floatingLayoutStyle('bar')}">
-      <div class="tango-bar-main" data-action="toggle-drawer">
+      <div class="tango-bar-main" data-action="toggle-drawer" title="${esc(accountScope(true))}">
         ${collapsed ? `<strong class="${pnlClass(pnl)}">${pnlMoney}</strong>` : `
           <span class="tango-paper-badge tango-bar-paper">${t('paper')}</span>
           <div class="tango-stat tango-pnl-hero"><strong class="${pnlClass(pnl)}">${pnlMoney}</strong><span>${t('todayPnl')}${esc(accountChainLabel())}</span></div>`}
@@ -2666,7 +2861,7 @@
       const isToday = today.getFullYear() === year && today.getMonth() === month && today.getDate() === day;
       cells.push(`<button type="button" data-action="daily-report" data-date="${key}" title="${esc(Tango.DailyReport.labels(language()).title)}" class="tango-calendar-day ${pnl > 0 ? 'win' : pnl < 0 ? 'loss' : ''} ${isToday ? 'today' : ''}"><span>${day}</span><strong class="${pnlClass(pnl)}">${pnl ? accountMoney(pnl, true) : '—'}</strong></button>`);
     }
-    return `<div class="tango-calendar tango-card">
+    return `<div class="tango-calendar tango-card" title="${esc(accountScope(true))}">
       <div class="tango-calendar-header"><div><span class="tango-paper-badge">${t('paper')}</span><strong>${t('pnlCalendar')}${esc(accountChainLabel())}</strong></div><button class="tango-icon-button" data-action="close-calendar">×</button></div>
       <div class="tango-calendar-summary"><div><span>${t('totalPnl')}</span><strong class="${pnlClass(monthPnl)}">${accountMoney(monthPnl, true)}</strong></div><div><span>${t('date')}</span><strong>${activeDays}</strong></div></div>
       <div class="tango-calendar-nav"><button class="tango-icon-button" data-action="calendar-prev">‹</button><strong>${date.toLocaleDateString(language(), { year: 'numeric', month: 'long' })}</strong><button class="tango-icon-button" data-action="calendar-next">›</button></div>
@@ -2757,7 +2952,7 @@
     const cash = Tango.Format.native(account.cashBalanceNative, chain.nativeSymbol, language());
     const markup = `<span class="tango-header-paper-badge">${esc(t('paper'))}</span><span>${esc(t('paperBalance'))}${esc(accountChainLabel())} <strong>${esc(cash)}</strong></span><i></i><span class="tango-header-calendar-link">▦ ${esc(t('pnlCalendar'))}</span>`;
     if (node.innerHTML !== markup) node.innerHTML = markup;
-    node.title = t('pnlCalendar');
+    node.title = [t('pnlCalendar'), accountScope(true)].filter(Boolean).join(' · ');
   }
 
   function capturePresetDraft() {
@@ -2832,7 +3027,7 @@
     const context = runtime.current;
     if (!context?.token || !routeMatchesDetailToken(context.token)) return false;
     const routeCapture = captureRoute();
-    const snapshot = Tango.GMGN.readVerifiedCurrentTokenSnapshot?.(context.token);
+    const snapshot = Tango.GMGN.readVerifiedCurrentTokenSnapshot?.(context.token, { allowMarketCapOnly: true });
     const address = snapshot?.token?.address || snapshot?.token?.tokenAddress;
     const chain = context.token.chain;
     if (!routeCaptureIsCurrent(routeCapture) || snapshot?.token?.chain !== chain
@@ -2841,7 +3036,8 @@
         !== Tango.Chains.normalizeAddress(chain, context.token.address)) return false;
     const quote = normalizeObservationDimensions(snapshot.quote);
     if (!trustedCachedObservation(quote, chain, context.token.address, Number(Tango.QUOTE_STALE_MS || 15_000))
-      || !acceptedTokenObservation(quote, snapshot.token)
+      || (!acceptedTokenObservation(quote, snapshot.token) && !verifiedCapOnly(snapshot, quote))
+      || retainNewerValuation(context.quote, quote)
       || !resolvePaperTradeQuote(snapshot.token, quote, { position: currentPosition(), preferCandidate: true })) return false;
     const changed = ['priceUsd', 'marketCapUsd', 'totalSupply', 'liquidityUsd', 'source']
       .some(field => context.quote?.[field] !== quote[field]);
@@ -2877,6 +3073,8 @@
     const current = runtime.current;
     if (!current?.token || current.token.chain !== chain.id) return '';
     const position = currentPosition();
+    const entry = Tango.Supply.entryMarketCap(position);
+    const entryLabel = entry.cap ? (entry.capEstimated ? '≈' : '') + Tango.Format.usd(entry.cap, language(), true) : '--';
     const liveQuote = position ? freshExecutableQuote(position) : executableQuote(current.token, current.quote);
     const paperQuote = liveQuote || resolvePaperTradeQuote(current.token, current.quote, { position });
     // A startup/no-chart fallback is an execution estimate, not a new market
@@ -2889,25 +3087,50 @@
       : !waitingForMarket && Number(mark?.priceUsd) > 0 && Number(mark?.nativePriceUsd) > 0
         && Number.isFinite(mark?.valueNative) && mark.valueNative >= 0
         ? Tango.Format.native(mark.valueNative, chain.nativeSymbol, language()) : null;
-    const marketCapQuote = Number(current.quote?.marketCapUsd) > 0
-      ? current.quote
-      : (factualObservationSource(paperQuote?.marketCapSource) && Number(paperQuote?.marketCapUsd) > 0)
-        || (paperQuote?.syntheticTokenPrice !== true && paperQuote?.supplySource === 'GMGN_EXACT' && Number(paperQuote?.priceUsd) > 0)
-        ? paperQuote
+    const freshCurrent = normalizeObservationDimensions(current.quote);
+    // Execution can still use the price when the other fields have expired.
+    // Check each field's own timestamp before displaying it.
+    const freshPaper = paperQuote === current.quote ? freshCurrent : normalizeObservationDimensions(paperQuote);
+    const marketCapQuote = freshPaper?.marketCapUsd > 0
+        || (freshPaper?.syntheticTokenPrice !== true && freshPaper?.supplySource === 'GMGN_EXACT' && freshPaper.priceUsd > 0)
+        ? freshPaper
         : resolvePaperTradeQuote(current.token, current.quote, { position });
     const observedMarketCap = factualObservationSource(marketCapQuote?.marketCapSource)
       && Number(marketCapQuote?.marketCapUsd) > 0
       ? Number(marketCapQuote.marketCapUsd) : 0;
-    const exactSupplyImpliedMarketCap = marketCapQuote?.syntheticTokenPrice !== true
+    // A network tick can bootstrap this route with a price from a different
+    // snapshot. Only project FDV from the verified detail price, never from
+    // that early tick or a cached execution estimate.
+    const exactSupplyImpliedMarketCap = freshCurrent?.source === 'GMGN' && freshCurrent.priceSource === 'GMGN'
+      && current.token.metadataVerified === true && current.token.metadataSource === 'GMGN_DETAIL'
+      && routeMatchesDetailToken(current.token)
+      && Number(marketCapQuote?.priceUsd) === freshCurrent.priceUsd
+      && marketCapQuote?.syntheticTokenPrice !== true
       && marketCapQuote?.supplySource === 'GMGN_EXACT'
       && Number(marketCapQuote?.priceUsd) > 0 && Number(marketCapQuote?.totalSupply) > 0
       && Number.isFinite(Number(marketCapQuote.priceUsd) * Number(marketCapQuote.totalSupply))
       ? Number(marketCapQuote.priceUsd) * Number(marketCapQuote.totalSupply) : 0;
-    const displayMarketCap = Number(current.quote?.marketCapUsd) > 0
-      ? Number(current.quote.marketCapUsd)
-      : observedMarketCap || exactSupplyImpliedMarketCap || Number(position?.lastMarketCapUsd || 0);
+    let measuredMarketCap = Number(freshCurrent?.marketCapUsd || 0) || observedMarketCap;
+    // A newer price-only response does not invalidate a fresh, independently
+    // measured header cap. Reuse only the display value, never mix ticks in
+    // the quote used for orders, PnL or storage.
+    if (!measuredMarketCap && freshCurrent?.priceSource === 'GMGN_NETWORK'
+      && routeMatchesDetailToken(current.token)) {
+      const age = Number(Tango.QUOTE_STALE_MS || 15_000);
+      const address = Tango.Chains.normalizeAddress(chain.id, current.token.address);
+      const header = normalizeObservationDimensions(freshPersistentGmgnQuote(chain.id, address, age), age, false);
+      if (header?.source === 'GMGN' && header.marketCapSource === 'GMGN'
+        && trustedCachedObservation(header, chain.id, address, age, false)) {
+        measuredMarketCap = header.marketCapUsd;
+      }
+    }
+    const impliedOnly = !measuredMarketCap && exactSupplyImpliedMarketCap > 0;
+    const liveMarketCap = measuredMarketCap || exactSupplyImpliedMarketCap;
+    const displayMarketCap = liveMarketCap || Number(position?.lastMarketCapUsd || 0);
+    const markHint = impliedOnly ? 'impliedMarketCap' : !liveMarketCap && displayMarketCap > 0 ? 'lastKnownPrice' : '';
+    const markTitle = markHint ? ' title="' + esc(t(markHint)) + '"' : '';
     const displayMarketCapText = displayMarketCap > 0
-      ? Tango.Format.usd(displayMarketCap, language(), true) : '--';
+      ? (impliedOnly ? '≈' : '') + Tango.Format.usd(displayMarketCap, language(), true) : '--';
     const quoteValid = Boolean(paperQuote);
     const symbol = current?.token?.symbol || 'GMGN';
     const { totalBuy, totalSell, realizedPnl } = tokenTradeTotals(
@@ -2931,12 +3154,12 @@
         <section class="tango-trade-block">
           <div class="tango-trade-title buy-title"><span>${t('buy')}</span><div class="tango-buy-account">${reviewEntry}<span class="tango-title-balance">◎ ${Tango.Format.native(account.cashBalanceNative, chain.nativeSymbol, language())}</span></div></div>
           <div class="tango-preset-grid">${renderPresetGrid('buy', settings.buyPresets)}</div>
-          <div class="tango-trade-meta"><span>⌁ ${Tango.Format.percent(runtime.settings.slippageBps / 100, language())}</span><span>♜ ${Tango.Format.native(settings.networkFeeNative, chain.nativeSymbol, language())}</span><span>♙ ${feePercent}%</span><span class="safe">${t('entryMc')} ${position ? Tango.Format.usd(position.averageEntryMarketCap, language(), true) : '--'}</span></div>
+          <div class="tango-trade-meta"><span>⌁ ${Tango.Format.percent(runtime.settings.slippageBps / 100, language())}</span><span>♜ ${Tango.Format.native(settings.networkFeeNative, chain.nativeSymbol, language())}</span><span>♙ ${feePercent}%</span><span class="safe">${t('entryMc')} ${entryLabel}</span></div>
         </section>
         <section class="tango-trade-block">
           <div class="tango-trade-title sell-title"><span>${t('sell')} %</span><span class="tango-title-balance tango-position-holding"><span class="tango-held-quantity">${position ? `${Tango.Format.compact(position.quantity, language(), 2)} ${esc(symbol)}` : `0 ${esc(symbol)}`}</span><span class="tango-held-native">· ${holdingNativeText === null ? '—' : `≈${esc(holdingNativeText)}`}</span></span></div>
           <div class="tango-preset-grid">${renderPresetGrid('sell', runtime.settings.sellPresets)}</div>
-          <div class="tango-trade-meta"><span>⌁ ${runtime.settings.fastMode ? 'FAST' : t('auto')}</span><span>♜ ${Tango.Format.native(settings.networkFeeNative, chain.nativeSymbol, language())}</span><div class="tango-sell-market-actions"><span class="safe">${t('currentMc')} ${displayMarketCapText}</span><button class="tango-breakeven-link" data-action="breakeven" ${breakevenPercent ? '' : 'disabled'} title="${esc(breakevenRecovered ? t('breakevenRecovered') : breakevenPercent ? breakevenLabel : t('breakevenUnavailable'))}">${esc(breakevenLabel)}</button></div></div>
+          <div class="tango-trade-meta"><span>⌁ ${runtime.settings.fastMode ? 'FAST' : t('auto')}</span><span>♜ ${Tango.Format.native(settings.networkFeeNative, chain.nativeSymbol, language())}</span><div class="tango-sell-market-actions"><span class="safe"${markTitle}>${t('currentMc')} ${displayMarketCapText}</span><button class="tango-breakeven-link" data-action="breakeven" ${breakevenPercent ? '' : 'disabled'} title="${esc(breakevenRecovered ? t('breakevenRecovered') : breakevenPercent ? breakevenLabel : t('breakevenUnavailable'))}">${esc(breakevenLabel)}</button></div></div>
         </section>
         <div class="tango-summary-grid">
           <div class="tango-summary-item tango-paper-balance-summary"><span>${t('paperBalance')}</span><strong>${accountMoney(account.cashBalanceNative)}</strong></div>
@@ -2945,10 +3168,10 @@
           <div class="tango-summary-item"><span>${t('totalProfit')}</span><strong class="${pnlClass(totalProfit)}">${accountMoney(totalProfit, true)}</strong></div>
         </div>
         <div class="tango-bottom-details">
-          <span>${t('entryMc')} <strong>${position ? Tango.Format.usd(position.averageEntryMarketCap, language(), true) : '--'}</strong></span>
-          <span>${t('currentMc')} <strong>${displayMarketCapText}</strong></span>
-          <span>${t('pnl')} <strong class="${pnlClass(mark?.unrealizedPnlNative)}">${position ? Tango.Format.percent(mark.roi, language(), true) : '--'}</strong></span>
-          <span>${t('pnlAmount')} <strong class="${pnlClass(totalProfit)}">${accountMoney(totalProfit, true)}</strong></span>
+          <span>${t('entryMc')} <strong>${entryLabel}</strong></span>
+          <span${markTitle}>${t('currentMc')} <strong>${displayMarketCapText}</strong></span>
+          <span title="${language()==='zh-CN'?'剩余仓位收益率':'Return on the open position'}">${language()==='zh-CN'?'浮盈率':'Open ROI'} <strong class="${pnlClass(mark?.unrealizedPnlNative)}">${position ? Tango.Format.percent(mark.roi, language(), true) : '--'}</strong></span>
+          <span title="${language()==='zh-CN'?'累计已实现与未实现盈亏之和':'Realized plus unrealized PnL'}">${language()==='zh-CN'?'总盈亏':'Net PnL'} <strong class="${pnlClass(totalProfit)}">${accountMoney(totalProfit, true)}</strong></span>
         </div>
         <button type="button" class="tango-button" data-action="trade-replay" style="width:100%;margin-top:10px">${language()==='zh-CN'?'查看买卖记录 · 走势图':'View trades · chart'}</button>
         ${waitingForMarket ? `<div class="tango-warning">${t('quoteLoading')}</div>` : paperQuote?.provisional === true
@@ -3029,11 +3252,24 @@
   window.addEventListener('resize', () => { runtime.cancelFloatingResize?.(); queueRender(); constrainFloatingElements(); });
   stylesheet.addEventListener('load', constrainFloatingElements);
 
+  function positionIcon(position) {
+    if (typeof position.logoUrl === 'string' && position.logoUrl) {
+      try {
+        const url = new URL(position.logoUrl);
+        if (url.protocol === 'https:' && !url.port && !url.username && !url.password
+          && /(^|\.)(gmgn\.ai|gmgnstatic\.com)$/i.test(url.hostname)) {
+          return `<img src="${esc(url.href)}" referrerpolicy="no-referrer" alt="">`;
+        }
+      } catch { /* Legacy icons may be missing or malformed. */ }
+    }
+    return `<span class="tango-position-fallback">${esc(position.symbol.slice(0, 1))}</span>`;
+  }
+
   function renderDrawer(summary) {
     if (!runtime.drawerOpen) return '';
     const positions = Tango.ChainView.positions(runtime.state, activeChain().id);
     const usdMode = runtime.settings?.displayCurrency === 'USD';
-    return `<div class="tango-drawer tango-card" style="${floatingStyle(runtime.settings.drawerPosition)}">
+    return `<div class="tango-drawer tango-card" title="${esc(accountScope())}" style="${floatingStyle(runtime.settings.drawerPosition)}">
       <div class="tango-drawer-header" data-drawer-drag><div class="tango-brand"><span class="tango-dot"></span>${t('openPositions')}${esc(accountChainLabel())}</div><div class="tango-drawer-actions"><button class="tango-button tango-close-all" data-action="close-all" ${positions.length ? '' : 'disabled'}>${t('closeAll')}</button><button class="tango-icon-button" data-action="toggle-drawer">✕</button></div></div>
       <div class="tango-position-total"><span>${t('positionTotal')}</span><strong>${usdMode ? usdMoney(positionUsdTotal(positions)) : accountMoney(summary.positionsValueNative)}</strong><small>${positions.length} ${t('positions')}</small></div>
       ${positions.length ? positions.map((position) => {
@@ -3043,7 +3279,7 @@
           ? usdMoney(positionUsdValue(position, mark))
           : accountMoney(mark.valueNative);
         return `<div class="tango-position">
-          <div class="tango-row"><button class="tango-position-link" data-position-open data-key="${esc(Tango.Engine.positionKey(position.chain, position.tokenAddress))}" title="${t('openToken')}">${position.logoUrl ? `<img src="${esc(position.logoUrl)}" alt="">` : `<span class="tango-position-fallback">${esc(position.symbol.slice(0, 1))}</span>`}<span><strong>${esc(position.symbol)} ↗</strong><small>${esc(position.name || position.tokenAddress.slice(0, 8))}</small></span></button><strong class="${pnlClass(mark.unrealizedPnlNative)}">${accountMoney(mark.unrealizedPnlNative, true)} · ${Tango.Format.percent(mark.roi, language(), true)}</strong></div>
+          <div class="tango-row"><button class="tango-position-link" data-position-open data-key="${esc(Tango.Engine.positionKey(position.chain, position.tokenAddress))}" title="${t('openToken')}">${positionIcon(position)}<span><strong>${esc(position.symbol)} ↗</strong><small>${esc(position.name || position.tokenAddress.slice(0, 8))}</small></span></button><strong class="${pnlClass(mark.unrealizedPnlNative)}">${accountMoney(mark.unrealizedPnlNative, true)} · ${Tango.Format.percent(mark.roi, language(), true)}</strong></div>
           <div class="tango-position-meta"><span>${t('value')} ${positionValue}</span><span>${t('cost')} ${accountMoney(position.costBasisNative)}</span><span>${t('held')} ${Tango.Format.duration(Date.now()-position.openedAt, language())}</span></div>
           <div class="tango-mini-actions">
             <button class="tango-button sell-position" data-position-sell="25" data-key="${esc(Tango.Engine.positionKey(position.chain, position.tokenAddress))}">25%</button>
@@ -3435,12 +3671,15 @@
     if (runtime.floatingGesture) return;
     capturePresetDraft();
     const chain = activeChain();
-    const chartRecoveryActive = String(Boolean(chain && !combinedTrench() && runtime.settings?.enabled && runtime.state?.initialized));
+    // GMGN preloads an offscreen TradingView frame in trenches. Only recover
+    // an empty document when a supported token detail is actually requested.
+    const chartRecoveryActive = String(Boolean(!runtime.extensionInvalidated && chain && detailRouteToken() && runtime.settings?.enabled && runtime.state?.initialized));
     if (host.getAttribute('data-tango-active') !== chartRecoveryActive) host.setAttribute('data-tango-active', chartRecoveryActive);
     if (!chain && !combinedTrench()) {
       clearChainContext();
       return;
     }
+    unsupportedNotice = null;
     if (!runtime.state || !runtime.settings) return;
     applyContentTheme();
     if (!runtime.settings.enabled || !runtime.state.initialized) {
@@ -3558,7 +3797,9 @@
           && trustedPermanentSuppressInputs.has(permanentSuppressInput)
         );
         const callback = runtime.modal?.action;
-        if (callback) await callback();
+        // Trade callbacks also resolve when they reject a quote or cancel a stale click.
+        // Only a confirmed settlement may change the next trade's confirmation mode.
+        if (!callback || await callback() !== true) return;
         if (suppressPermanently) {
           await patchRuntimeSettings({ confirmationEnabled: false });
         } else if (suppressForSession) {
@@ -3730,7 +3971,8 @@
   function handleRouteChange() {
     if (location.href === runtime.lastUrl && currentRouteIdentity() === runtime.routeIdentity) return;
     runtime.cancelFloatingResize?.();
-    const lastSingle = Tango.Chains.fromUrl(location.href) || Tango.Chains.fromUrl(runtime.lastUrl);
+    const lastSingle = (!combinedTrench() && Tango.Chains.fromUrl(location.href))
+      || (!runtime.routeIdentity?.startsWith('combined:') && Tango.Chains.fromUrl(runtime.lastUrl));
     if (lastSingle) runtime.lastSingleChainId = lastSingle.id;
     const previousRouteIdentity = runtime.routeIdentity ?? currentRouteIdentity(runtime.lastUrl);
     runtime.lastUrl = location.href;
@@ -3806,6 +4048,10 @@
             if (record.attributeName === 'href') {
               fastRoots.push(...roots);
               hrefMutations.push({ target, oldValue: record.oldValue });
+            } else if (record.attributeName?.startsWith('data-trenches-token-')
+              || (record.attributeName === 'class' && target?.matches?.('.BuyButton-continer')
+                && !target.classList?.contains?.('tango-native-buy-overridden'))) {
+              fastRoots.push(...roots);
             }
           }
         }
@@ -3882,7 +4128,8 @@
     });
     runtime.observer.observe(document.body, {
       childList: true, subtree: true, attributes: true,
-      attributeFilter: ['href', 'class', 'style', 'data-testid', 'data-addr', 'data-address', 'data-token-address', 'data-symbol'], attributeOldValue: true,
+      attributeFilter: ['href', 'class', 'style', 'data-testid', 'data-addr', 'data-address', 'data-token-address', 'data-symbol',
+        'data-trenches-token-chain', 'data-trenches-token-address', 'data-trenches-token-page'], attributeOldValue: true,
       characterData: true
     });
     Tango.Store.subscribe(refreshRecoverably);
@@ -3894,7 +4141,8 @@
     ensureRouteTokenContext();
     const handleQuickBuyAmountChange = (event) => {
       if (event.target?.closest?.('[data-sentry-component="BuyAmountInput"]')) {
-        const root = event.target.closest('[data-sentry-component="TrenchColumn"], [class~="group/a"]') || event.target;
+        const root = event.target.closest('[data-sentry-component="PumpSubXBody"]')
+          || event.target.closest('[data-sentry-component="TrenchColumn"], [class~="group/a"]') || event.target;
         queueQuickBuySync(root);
       }
     };

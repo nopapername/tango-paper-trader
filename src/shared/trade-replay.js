@@ -41,37 +41,12 @@
     while(entries.length&&JSON.stringify(Object.fromEntries(entries)).length>450000)entries.pop();
     return Object.fromEntries(entries);
   }
-  function derived(t){return t.syntheticTokenPrice===true||t.provisionalTokenPrice===true||/MARKET_CAP|MIXED_DERIVED|SYNTHETIC|FALLBACK/i.test(String(t.priceProvenance||''))||/^TANGO_FALLBACK/.test(String(t.quoteSource||''));}
-  function observedCardCap(t){
-    const upper=v=>String(v||'').trim().toUpperCase();
-    const source=upper(t.source),capSource=upper(t.marketCapSource),valuation=upper(t.valuationSource);
-    const supply=Number(Tango.Supply?.UNKNOWN_TOTAL_SUPPLY||1e9),observedAt=Number(t.quoteObservedAtOriginal);
-    return upper(t.quoteSource)==='TANGO_FALLBACK_CARD_MARKET_CAP'
-      && (!source||source==='TANGO_FALLBACK_CARD_MARKET_CAP')
-      && (!capSource||['GMGN','GMGN_TRENCH','GMGN_DETAIL','GMGN_NETWORK'].includes(capSource))
-      && (!valuation||valuation==='CARD_MARKET_CAP_FALLBACK_SUPPLY')
-      && t.paperFallback===true && t.provisional===true && t.syntheticTokenPrice===true
-      && upper(t.valuationMode)==='MARKET_CAP' && upper(t.priceProvenance)==='SYNTHETIC_PRICE'
-      && t.supplySource==='UNKNOWN_FALLBACK'
-      && t.provisionalSupplyProvenance==='TANGO_INTERNAL_UNKNOWN_FALLBACK_V1'
-      && Number(t.totalSupply)===supply && Number(t.marketCapDivisor)===supply && Number(t.provisionalSupply)===supply
-      && Number.isSafeInteger(observedAt) && observedAt>0 && observedAt<=Number(t.executedAt)
-      && finite(t.observedPriceUsd) && finite(t.marketCapUsd)
-      && Math.abs(Number(t.marketCapUsd)/Number(t.observedPriceUsd)-supply)<=supply*.001;
-  }
-  // A synthetic unit price can still carry a separately observed card cap.
-  // Never promote the arbitrary launch placeholder or a history-only mark.
-  function capCoordinate(t){
-    const source=String(t.quoteSource||'').trim().toUpperCase();
-    if(!finite(t.marketCapUsd)||source==='TANGO_POSITION_HISTORY')return null;
-    return !source.startsWith('TANGO_FALLBACK')||observedCardCap(t)?Number(t.marketCapUsd):null;
-  }
+  function derived(t){return t.syntheticTokenPrice===true||t.provisionalTokenPrice===true||/MARKET_CAP|MIXED_DERIVED|SYNTHETIC|FALLBACK/i.test(String(t.priceProvenance||''))||/^TANGO_(FALLBACK|POSITION_HISTORY)/i.test(String(t.quoteSource||'').trim());}
   function model(state,chain,address,cache={},requestedMetric=null){
     const token=identity(chain,address),c=Tango.Chains.get(chain);
     const trades=(state?.trades||[]).filter(t=>{
       try{return t.chain===token.chain&&identity(t.chain,t.tokenAddress).address===token.address&&['BUY','SELL'].includes(t.side)&&finite(t.executedAt)&&Number(t.executedAt)<=Date.now()+60000;}catch{return false;}
-    }).map(t=>({...t,time:Number(t.executedAt),price:!derived(t)&&finite(t.executionPriceUsd)?Number(t.executionPriceUsd):null,cap:capCoordinate(t)})).sort((a,b)=>a.time-b.time);
-    const capSeries=cleanPoints(cache?.[`${token.chain}:${token.address}:marketCap`]?.points,'marketCap');
+    }).map(t=>({...t,time:Number(t.executedAt),price:!derived(t)&&finite(t.executionPriceUsd)?Number(t.executionPriceUsd):null,...Tango.Supply.fillMarketCap(t)})).sort((a,b)=>a.time-b.time);
     const metric=['price','marketCap'].includes(requestedMetric)?requestedMetric:trades.length&&trades.every(t=>t.cap!==null)?'marketCap':trades.some(t=>t.price!==null)?'price':'marketCap';
     const series=cleanPoints(cache?.[`${token.chain}:${token.address}:${metric}`]?.points,metric);
     return {...token,nativeSymbol:c.nativeSymbol,chainName:c.name,symbol:String(trades[0]?.symbol||address),trades,metric,series};
@@ -82,11 +57,17 @@
   function html(m,language,page=0){
     const l=text(language),num=v=>Tango.Format.number(v,language,8),usd=v=>v==null?'—':Tango.Format.usd(v,language),dt=v=>new Date(v).toLocaleString(Tango.I18n.resolveLanguage(language));
     const value=t=>m.metric==='price'?t.price:t.cap;
+    const fillLabel=t=>(m.metric==='marketCap'&&t.capEstimated?'≈':'')+usd(value(t));
+    if (m.metric==='marketCap' && m.trades.some(t=>t.capEstimated)) {
+      l.scope=Tango.I18n.resolveLanguage(language)==='zh-CN'
+        ? '≈ 表示按成交时的实测单价与精确供应量推算的市值。价格点包含滑点。'
+        : '≈ marks market caps estimated from the observed unit price and exact supply at execution. Price markers include slippage.';
+    }
     const shown=m.trades.slice(-500),plottable=shown.filter(t=>finite(value(t)));
     const series=m.series.filter(p=>p.time>=(shown[0]?.time??0)-120000&&p.time<=(shown.at(-1)?.time??Infinity)+120000);
     const history=series.some(p=>p.open!=null);
     const values=[...shown.map(value),...series.flatMap(p=>[p.close,p.high,p.low])].filter(finite).map(Number);
-    const times=[...shown.map(t=>t.time),...series.map(p=>p.time)],minT=Math.min(...times),maxT=Math.max(...times),minV=Math.min(...values),maxV=Math.max(...values);
+    const times=[...shown.map(t=>t.time),...series.map(p=>p.time)],minT=Math.min(...times),maxT=Math.max(...times),minV=values.length?Math.min(...values):null,maxV=values.length?Math.max(...values):null;
     const span=Math.max(maxV-minV,maxV*.05,1e-12),x=t=>60+(maxT===minT?.5:(t-minT)/(maxT-minT))*710,y=v=>245-(v-minV+span*.1)/(span*1.2)*200;
     const coord=v=>Number.isFinite(v)?v.toFixed(2):'0';
     const market=series.map((p,i,a)=>{
@@ -94,12 +75,12 @@
       const prev=a[i-1];return prev&&p.time-prev.time<=120000?`<path data-market-path d="M${coord(x(prev.time))} ${coord(y(prev.close))}L${coord(x(p.time))} ${coord(y(p.close))}" fill="none" stroke="#c6fa74" stroke-width="2"/>`:'';
     }).join('');
     const executionPath=!history&&plottable.length>1?`<path data-execution-path d="${plottable.map((t,i)=>`${i?'L':'M'}${coord(x(t.time))} ${coord(y(value(t)))}`).join('')}" fill="none" stroke="#a5afa4" stroke-width="2" stroke-dasharray="6 5"/>`:'';
-    const inconsistent=m.trades.some(t=>finite(t.observedPriceUsd)&&finite(t.marketCapUsd)&&finite(t.totalSupply)&&Math.abs(Number(t.observedPriceUsd)*Number(t.totalSupply)-Number(t.marketCapUsd))>Number(t.marketCapUsd)*.02);
+    const inconsistent=m.trades.some(t=>finite(t.observedPriceUsd)&&finite(t.cap)&&finite(t.totalSupply)&&Math.abs(Number(t.observedPriceUsd)*Number(t.totalSupply)-t.cap)>t.cap*.02);
     const warning=inconsistent?(Tango.I18n.resolveLanguage(language)==='zh-CN'?'价格与市值记录不一致：两种视图可能呈现不同方向；此图不重新计算或修正账户盈亏。':'Recorded price and market cap disagree: views may show different directions. This chart does not recalculate or repair account PnL.') : '';
-    const dots=shown.map((t,i)=>finite(value(t))?`<g role="button" tabindex="0" data-fill="${m.trades.length-shown.length+i}" aria-label="${esc(`${t.side} ${dt(t.time)}`)}" style="cursor:pointer;pointer-events:bounding-box"><circle cx="${coord(x(t.time))}" cy="${coord(y(value(t)))}" r="7" fill="${t.side==='BUY'?'#c6fa74':'#ffbe98'}" stroke="#101311" stroke-width="2"/><text x="${coord(x(t.time))}" y="${coord(y(value(t))+(t.side==='BUY'?24:-14))}" text-anchor="middle" fill="${t.side==='BUY'?'#c6fa74':'#ffbe98'}" font-size="11">${t.side==='BUY'?'B':'S'}</text><title>${esc(`${t.side} ${dt(t.time)} · ${usd(value(t))}`)}</title></g>`:'').join('');
+    const dots=shown.map((t,i)=>finite(value(t))?`<g role="button" tabindex="0" data-fill="${m.trades.length-shown.length+i}" aria-label="${esc(`${t.side} ${dt(t.time)}`)}" style="cursor:pointer;pointer-events:bounding-box"><circle cx="${coord(x(t.time))}" cy="${coord(y(value(t)))}" r="7" fill="${t.side==='BUY'?'#c6fa74':'#ffbe98'}" stroke="#101311" stroke-width="2"/><text x="${coord(x(t.time))}" y="${coord(y(value(t))+(t.side==='BUY'?24:-14))}" text-anchor="middle" fill="${t.side==='BUY'?'#c6fa74':'#ffbe98'}" font-size="11">${t.side==='BUY'?'B':'S'}</text><title>${esc(`${t.side} ${dt(t.time)} · ${fillLabel(t)}`)}</title></g>`:'').join('');
     const unplottable=shown.filter(t=>!finite(value(t))).length;
     const pages=Math.max(1,Math.ceil(m.trades.length/PAGE_SIZE)),current=Math.max(0,Math.min(page,pages-1));
-    const rows=m.trades.map((t,i)=>({t,i})).reverse().slice(current*PAGE_SIZE,(current+1)*PAGE_SIZE).map(({t,i})=>`<tr><td><button type="button" data-fill="${i}" class="replay-control">${esc(dt(t.time))}</button></td><td style="color:${t.side==='BUY'?'var(--green,#c6fa74)':'var(--red,#ff9c9c)'}">${t.side==='BUY'?l.buy:l.sell}</td><td>${esc(num(t.quantity))}</td><td>${esc(Tango.Format.native(t.amountNative,m.nativeSymbol,language))}</td><td>${esc(usd(m.metric==='price'?t.price:t.cap))}</td><td>${t.side==='SELL'?esc(Tango.Format.native(t.realizedPnlNative,m.nativeSymbol,language,true)):'—'}</td></tr>`).join('');
+    const rows=m.trades.map((t,i)=>({t,i})).reverse().slice(current*PAGE_SIZE,(current+1)*PAGE_SIZE).map(({t,i})=>`<tr><td><button type="button" data-fill="${i}" class="replay-control">${esc(dt(t.time))}</button></td><td style="color:${t.side==='BUY'?'var(--green,#c6fa74)':'var(--red,#ff9c9c)'}">${t.side==='BUY'?l.buy:l.sell}</td><td>${esc(num(t.quantity))}</td><td>${esc(Tango.Format.native(t.amountNative,m.nativeSymbol,language))}</td><td>${esc(fillLabel(t))}</td><td>${t.side==='SELL'?esc(Tango.Format.native(t.realizedPnlNative,m.nativeSymbol,language,true)):'—'}</td></tr>`).join('');
     return `<h2 style="font-size:20px;margin:8px 0">${esc(m.symbol)} · ${l.title}</h2><p style="font-size:12px;color:var(--muted,#a5afa4);overflow-wrap:anywhere">${esc(m.chainName)} · ${esc(m.address)}<br>${esc(l.paper)}</p><div style="display:flex;gap:8px;margin-bottom:12px"><button type="button" class="replay-control" data-replay-metric="marketCap" aria-pressed="${m.metric==='marketCap'}">${l.cap}</button><button type="button" class="replay-control" data-replay-metric="price" aria-pressed="${m.metric==='price'}">${l.price}</button></div>${m.trades.length?`<div style="border:1px solid var(--line,#303a31);border-radius:12px;padding:10px;overflow:auto"><div style="font-size:12px;color:var(--muted,#a5afa4)">${m.metric==='price'?l.price:l.cap} · <span style="color:var(--green,#c6fa74)">B ${l.buy}</span> / <span style="color:var(--red,#ff9c9c)">S ${l.sell}</span></div><svg viewBox="0 0 800 290" role="img" aria-label="${esc(l.title)}" style="width:100%;min-width:640px;display:block;background:#101311;border-radius:8px"><path d="M60 45H770M60 145H770M60 245H770" stroke="#303a31"/>${market}${executionPath}${dots}<text x="5" data-axis-max y="${coord(y(maxV))}" fill="#a5afa4" font-size="10">${esc(usd(maxV))}</text><text x="5" data-axis-min y="${coord(y(minV))}" fill="#a5afa4" font-size="10">${esc(usd(minV))}</text><text x="60" y="283" fill="#a5afa4" font-size="10">${esc(dt(minT))}</text><text x="770" y="283" text-anchor="end" fill="#a5afa4" font-size="10">${esc(dt(maxT))}</text></svg><p style="font-size:12px;color:var(--muted,#a5afa4)">${esc(l.scope)}${history?'':`<br>${esc(l.missing)}`}${warning?`<br><strong data-replay-warning>${esc(warning)}</strong>`:''}${unplottable?`<br>${unplottable} ${Tango.I18n.resolveLanguage(language)==='zh-CN'?'笔缺少可信坐标，未绘点；仍可在明细查看。':'fills not plotted: no trustworthy coordinates; details remain available.'}`:''}</p></div><p data-replay-selection style="font-size:13px;overflow-wrap:anywhere">${l.point}</p><div style="overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap"><thead><tr>${[l.time,'B / S',l.quantity,l.amount,m.metric==='price'?l.price:l.cap,l.pnl].map(s=>`<th style="text-align:left;padding:10px">${s}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div><div style="display:flex;gap:12px;align-items:center;margin-top:14px"><button class="replay-control" data-replay-page="-1" ${current===0?'disabled':''}>${l.prev}</button><span>${current+1} / ${pages} · ${m.trades.length}</span><button class="replay-control" data-replay-page="1" ${current===pages-1?'disabled':''}>${l.next}</button></div>${m.trades.length>500?`<p>${l.limit}</p>`:''}`:`<p>${l.empty}</p>`}`;
   }
   let opened=null,returnFocus=null,openSequence=0,writeQueue=Promise.resolve();const sent=new Map();
@@ -126,7 +107,7 @@
     let m;try{m=model(state,chain,address,cache);}catch{close();return;}
     const body=overlay.querySelector('[data-replay-body]');let page=0;
     const render=()=>{body.innerHTML=html(m,language,page)+(failed?`<p>${esc(text(language).error)}</p>`:'');};render();
-    const act=e=>{const metricButton=e.target.closest?.('[data-replay-metric]');if(metricButton){m=model(state,chain,address,cache,metricButton.dataset.replayMetric);render();return;}const pageButton=e.target.closest?.('[data-replay-page]');if(pageButton&&!pageButton.disabled){page+=Number(pageButton.dataset.replayPage);render();return;}const fill=e.target.closest?.('[data-fill]');if(!fill)return;const t=m.trades[Number(fill.dataset.fill)];if(!t)return;body.querySelector('[data-replay-selection]').textContent=`${new Date(t.time).toLocaleString(Tango.I18n.resolveLanguage(language))} · ${t.side} · ${Tango.Format.native(t.amountNative,m.nativeSymbol,language)} · ${text(language).quantity} ${Tango.Format.number(t.quantity,language,8)} · ${text(language).price} ${t.price==null?'—':Tango.Format.usd(t.price,language)} · observed USD ${finite(t.observedPriceUsd)?Tango.Format.number(t.observedPriceUsd,language,12):'—'} · MCAP USD ${finite(t.marketCapUsd)?Tango.Format.number(t.marketCapUsd,language,8):'—'} · ${String(t.quoteSource||'—')} · supply ${finite(t.totalSupply)?Tango.Format.number(t.totalSupply,language,0):'—'} · ${String(t.priceProvenance||'—')} · ${String(t.valuationMode||'—')} · slippage ${Number(t.slippageBps)||0} bps${t.side==='SELL'?` · ${text(language).pnl} ${Tango.Format.native(t.realizedPnlNative,m.nativeSymbol,language,true)}`:''}`;};
+    const act=e=>{const metricButton=e.target.closest?.('[data-replay-metric]');if(metricButton){m=model(state,chain,address,cache,metricButton.dataset.replayMetric);render();return;}const pageButton=e.target.closest?.('[data-replay-page]');if(pageButton&&!pageButton.disabled){page+=Number(pageButton.dataset.replayPage);render();return;}const fill=e.target.closest?.('[data-fill]');if(!fill)return;const t=m.trades[Number(fill.dataset.fill)];if(!t)return;body.querySelector('[data-replay-selection]').textContent=`${new Date(t.time).toLocaleString(Tango.I18n.resolveLanguage(language))} · ${t.side} · ${Tango.Format.native(t.amountNative,m.nativeSymbol,language)} · ${text(language).quantity} ${Tango.Format.number(t.quantity,language,8)} · ${text(language).price} ${t.price==null?'—':Tango.Format.usd(t.price,language)} · observed USD ${finite(t.observedPriceUsd)?Tango.Format.number(t.observedPriceUsd,language,12):'—'} · MCAP USD ${finite(t.cap)?(t.capEstimated?'≈':'')+Tango.Format.number(t.cap,language,8):'—'} · ${String(t.quoteSource||'—')} · supply ${finite(t.totalSupply)?Tango.Format.number(t.totalSupply,language,0):'—'} · ${String(t.priceProvenance||'—')} · ${String(t.valuationMode||'—')} · slippage ${Number(t.slippageBps)||0} bps${t.side==='SELL'?` · ${text(language).pnl} ${Tango.Format.native(t.realizedPnlNative,m.nativeSymbol,language,true)}`:''}`;};
     body.addEventListener('click',act);body.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('[data-fill]')){e.preventDefault();act(e);}});
   }
   function recordQuote(q){

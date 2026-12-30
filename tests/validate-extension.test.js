@@ -24,7 +24,7 @@ const validation = require('../scripts/validate-extension.js');
 test('the current extension satisfies all static contracts', () => {
   const result = validateExtension(path.resolve(__dirname, '..'));
   assert.deepEqual(result.errors, []);
-  assert.equal(result.manifest.version, '0.3.58');
+  assert.equal(result.manifest.version, '0.3.59');
 });
 
 test('extension host permissions remain limited to supported market data hosts', () => {

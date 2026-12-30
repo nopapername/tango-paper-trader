@@ -1,5 +1,8 @@
 # Multichain GMGN Smoke Test
 
+> Historical checklist for 0.3.0. The current toggle shortcut is **Alt+Shift+Y**.
+> For 0.3.59 also check narrow, wide and embedded trenches, all four GMGN button sizes, explicit zero vs. empty inputs, mixed-chain card identity, stale quotes and replay provenance. Use an isolated paper account only.
+
 Date: 2026-07-19 (Asia/Shanghai)
 
 Build under test: `dist/tango-paper-trader`, version `0.3.0`.
@@ -30,7 +33,7 @@ With only test paper balance at risk, activate a Tango control by pointer and ke
 
 On first-install onboarding, enter `10`, then `12.5`; confirm the allocation note changes immediately and lists the six independent native balances (SOL, ETH, BNB, ETH, ETH, OKB). Complete setup and confirm the verified reset opens `https://gmgn.ai/r/X9cuc5jd?chain=bsc` before the onboarding tab closes. Invalid or failed persistence must not open GMGN.
 
-Press `Alt+Shift+P` with the popup open. Confirm the popup master switch and the current GMGN page turn OFF without refresh; press it again and confirm both turn ON and current-route controls reconstruct without refresh.
+Press `Alt+Shift+Y` with the popup open. Confirm the popup master switch and the current GMGN page turn OFF without refresh. Press it again and confirm both turn ON and current-route controls reconstruct without refresh.
 
 On a chart whose right axis is actively redrawing, place a paper marker around `$6.028K` while the visible tick is around `$6.02K`. Confirm the line tracks the current tick scale, stale labels from the previous token/scale are ignored within 1.5 seconds, and the line hides temporarily when fewer than three trustworthy current labels exist.
 

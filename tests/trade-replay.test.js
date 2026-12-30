@@ -1,5 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 global.Tango={};require('../src/core/chains.js');require('../src/shared/i18n.js');require('../src/shared/format.js');
+require('../src/core/supply.js');
 const R=require('../src/shared/trade-replay.js');
 const address='0x1111111111111111111111111111111111111111',other='0x2222222222222222222222222222222222222222';
 const now=Date.now(),trade=(extra={})=>({id:'buy',chain:'bsc',tokenAddress:address,symbol:'TEST',side:'BUY',executedAt:now-60000,executionPriceUsd:2,marketCapUsd:2000,amountNative:.1,quantity:40,...extra});
@@ -38,6 +39,28 @@ test('record-only replay connects real fills chronologically and labels the path
 test('replay axis tick labels share the exact fill coordinate mapping',()=>{
  const m=R.model({trades:[trade({marketCapUsd:1000}),trade({side:'SELL',executedAt:now,marketCapUsd:2000})]},'bsc',address),html=R.html(m,'en');
  assert.match(html,/data-axis-max y="61.67"/);assert.match(html,/data-axis-min y="228.33"/);
+});
+
+test('legacy coordinates distinguish independent $3200 observations from estimates without touching the ledger', () => {
+  const source = { priceProvenance: 'OBSERVED_PRICE', observedPriceUsd: .000038,
+    executionPriceUsd: .000038, quoteSource: 'GMGN_DETAIL', totalSupply: 1e9,
+    paperFallback: true, quoteObservedAtOriginal: now - 61000 };
+  const trades = [
+    trade({ ...source, marketCapUsd: 3200, supplySource: 'UNKNOWN_FALLBACK',
+      provisionalSupplyProvenance: 'TANGO_INTERNAL_UNKNOWN_FALLBACK_V1' }),
+    trade({ ...source, marketCapUsd: 3200, supplySource: 'LAUNCHPAD_RULE' }),
+    trade({ ...source, marketCapUsd: 76000, supplySource: 'GMGN_EXACT' }),
+    trade({ ...source, marketCapUsd: 3200, observedPriceUsd: .0000032, supplySource: 'GMGN_EXACT' }),
+    trade({ ...source, marketCapUsd: 3200, marketCapSource: 'GMGN_DETAIL', marketCapObservedAt: now - 61000 }),
+    trade({ ...source, marketCapUsd: 3200, marketCapSource: 'GMGN_DETAIL', marketCapObservedAt: now - 120000 }),
+    trade({ ...source, marketCapUsd: 3200, marketCapSource: 'TANGO_POSITION_HISTORY' }),
+    trade({ ...source, marketCapUsd: 3200, quoteSource: 'TANGO_POSITION_HISTORY', supplySource: 'GMGN_EXACT' })
+  ];
+  const before = structuredClone(trades);
+  const model = R.model({ trades }, 'bsc', address);
+  assert.deepEqual(model.trades.map(t => t.cap), [null, null, 38000, 3200, 3200, null, null, null]);
+  assert.equal(model.trades.at(-1).price, null);
+  assert.deepEqual(trades, before);
 });
 
 const cardCapTrade=(extra={})=>trade({quoteSource:'TANGO_FALLBACK_CARD_MARKET_CAP',paperFallback:true,provisional:true,syntheticTokenPrice:true,valuationMode:'MARKET_CAP',priceProvenance:'SYNTHETIC_PRICE',supplySource:'UNKNOWN_FALLBACK',provisionalSupplyProvenance:'TANGO_INTERNAL_UNKNOWN_FALLBACK_V1',totalSupply:1e9,marketCapDivisor:1e9,provisionalSupply:1e9,observedPriceUsd:.0000046,marketCapUsd:4600,quoteObservedAtOriginal:now-61000,...extra});

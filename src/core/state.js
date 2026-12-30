@@ -119,6 +119,7 @@
   const optionalText = (value, maximum = 100) => typeof value === 'string' && value.length <= maximum;
   const PROVENANCE_FIELDS = [
     ['quoteSource', (value) => optionalText(value)],
+    ['entryMarketCapDisplayUsd', (value) => finiteBetween(value, 0, Number.MAX_VALUE)],
     ['paperFallback', (value) => typeof value === 'boolean'],
     ['provisional', (value) => typeof value === 'boolean'],
     ['syntheticTokenPrice', (value) => typeof value === 'boolean'],
@@ -238,9 +239,12 @@
     if (!optional(trade, 'heldMs', (value) => finiteBetween(value, 0, Number.MAX_SAFE_INTEGER))) throw new Error('invalidTrade');
     if (!validTimestamp(trade.executedAt)) throw new Error('invalidTrade');
     if (!validProvenance(trade)
+      || !optional(trade, 'marketCapSource', (value) => optionalText(value))
+      || !optional(trade, 'marketCapObservedAt', validTimestamp)
+      || !optional(trade, 'priceObservedAt', validTimestamp)
       || !optional(trade, 'quoteObservedAtOriginal', validTimestamp)
       || !optional(trade, 'nativePriceObservedAtOriginal', validTimestamp)) throw new Error('invalidTrade');
-    if (['quoteObservedAtOriginal', 'nativePriceObservedAtOriginal'].some((field) => (
+    if (['quoteObservedAtOriginal', 'nativePriceObservedAtOriginal', 'marketCapObservedAt', 'priceObservedAt'].some((field) => (
       hasOwn(trade, field) && trade[field] > trade.executedAt
     ))) throw new Error('invalidTrade');
     if (!legacy && trade.nativeSymbol && trade.nativeSymbol !== chain.nativeSymbol) throw new Error('invalidTrade');

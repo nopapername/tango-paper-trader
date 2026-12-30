@@ -318,7 +318,7 @@ async function fetchTokenQuote(chain, address, key) {
   }
   const quote = pair ? {
     priceUsd: Number(pair.priceUsd),
-    marketCapUsd: nonnegativeFiniteOrZero(pair.marketCap ?? pair.fdv),
+    marketCapUsd: nonnegativeFiniteOrZero(pair.marketCap),
     liquidityUsd: nonnegativeFiniteOrZero(pair?.liquidity?.usd),
     source: 'DEXSCREENER',
     observedAt: Date.now()

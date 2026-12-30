@@ -54,12 +54,15 @@
     return Tango.Format.native(value,report.nativeSymbol,language,true);
   }
   const netColor=(report,currency)=>{const value=currency==='USD'?report.netUsd:report.netNative;return value>0?'#3ee6a0':value<0?'#ff647c':'#f4f5fa';};
+  function netLabel(l,currency,language) {
+    return l.net + (currency!=='USD' ? '' : language==='zh-CN' ? ' · 按成交时汇率' : ' · At execution FX');
+  }
   function html(report,currency,language) {
     const l=labels(language), color=netColor(report,currency);
     const row=(title,value,tint='#f4f5fa')=>`<div style="display:flex;justify-content:space-between;gap:16px;align-items:center"><span style="color:#a5afa4">${esc(title)}</span><strong style="color:${tint};overflow-wrap:anywhere;text-align:right">${esc(value)}</strong></div>`;
     return `<article class="tango-report-card" aria-label="${esc(l.title)}" style="box-sizing:border-box;background:#101311;color:#f4f5fa;border:1px solid #303a31;border-radius:16px;padding:24px;font:14px/1.5 system-ui,sans-serif;min-width:0">
       <div style="display:flex;justify-content:space-between;gap:12px;color:#a5afa4;font-weight:700"><span>TANGO · ${esc(l.title)}</span><span>${esc(report.chainName)}</span></div>
-      <div style="margin-top:22px;color:#c7d3be">${esc(report.date)}</div><div style="margin-top:8px;color:#a5afa4;font-size:12px">${esc(l.net)}</div>
+      <div style="margin-top:22px;color:#c7d3be">${esc(report.date)}</div><div style="margin-top:8px;color:#a5afa4;font-size:12px">${esc(netLabel(l,currency,language))}</div>
       <strong style="display:block;font-size:clamp(24px,5vw,42px);line-height:1.3;color:${color};overflow-wrap:anywhere;margin:4px 0 24px">${esc(money(report,'net',currency,language))}</strong>
       <div style="display:grid;gap:10px">${row(l.profit,money(report,'profit',currency,language),'#3ee6a0')}${row(l.loss,money(report,'loss',currency,language),'#ff647c')}${row(l.counts,`${report.wins} / ${report.losses} · ${report.sells}${l.total}`)}</div>
       <div style="border-top:1px solid #303a31;margin-top:22px;padding-top:14px;font-size:11px;color:#9aa690">${esc(l.paper)}<br>${esc(l.retained)}${report.detailsIncomplete?`<br>${esc(l.incomplete)}`:''}${currency==='USD'&&report.netUsd==null?`<br>${esc(l.usdMissing)}`:''}</div></article>`;
@@ -75,7 +78,7 @@
     };
     ctx.fillStyle='#101311';ctx.fillRect(0,0,1080,640);
     text(`TANGO · ${l.title}`,64,72,28,'#bdcbae',700);text(report.chainName,760,72,23,'#bdcbae',600,256);
-    text(report.date,64,141,24,'#c7d3be');text(l.net,64,190,20,'#a5afa4');
+    text(report.date,64,141,24,'#c7d3be');text(netLabel(l,currency,language),64,190,20,'#a5afa4');
     text(money(report,'net',currency,language),64,274,70,netColor(report,currency),800);
     text(l.profit,64,353,23,'#a5afa4');text(money(report,'profit',currency,language),540,353,28,'#3ee6a0',700,476);
     text(l.loss,64,405,23,'#a5afa4');text(money(report,'loss',currency,language),540,405,28,'#ff647c',700,476);

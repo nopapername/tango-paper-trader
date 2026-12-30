@@ -1,50 +1,30 @@
-# Tango Paper Trader 商店提交材料 / Store submission materials
+# Tango Paper Trader 0.3.59 · 商店材料 / Store materials
 
-版本 / Version: 0.3.58
+**Chrome 网上应用店只上传 [tango-paper-trader-0.3.59.zip](tango-paper-trader-0.3.59.zip)。** ZIP 根目录直接包含 `manifest.json`。保留压缩格式，文案、截图和校验文件单独使用。
 
-- [插件 ZIP](tango-paper-trader-0.3.58.zip) / [SHA-256](tango-paper-trader-0.3.58.zip.sha256)
-- [中文文案](LISTING.zh-CN.md) / [English copy](LISTING.en.md)
-- [中英文详细介绍](DESCRIPTION.bilingual.txt)
-- [后台逐项填写教程](SUBMISSION-GUIDE.zh-CN.md)
-- [审核技术说明](STORE-LISTING.md)
-- [验收记录](VERIFICATION.md) / [逐文件校验](PACKAGE-SHA256.json)
-- [隐私政策](../PRIVACY.md)
-- [GitHub Release](https://github.com/nopapername/tango-paper-trader/releases/tag/v0.3.58)
+**Upload only [tango-paper-trader-0.3.59.zip](tango-paper-trader-0.3.59.zip)** in the Chrome Web Store developer dashboard. Use the separate text and image files for the listing. GitHub publication does not submit the extension to the store.
 
-ZIP 根目录直接包含 manifest.json，共45个插件文件；不包含本资料目录、用户备份或测试日志。默认简体中文，保留英文。此更新不代表已提交或通过 Chrome Web Store 审核。
+| 用途 / Use | 文件 / Files |
+| --- | --- |
+| 商店文案 / Listing | [简体中文](LISTING.zh-CN.md) · [English](LISTING.en.md) · [双语详情 / Both descriptions](DESCRIPTION.bilingual.txt) |
+| 提交及审核 / Submission and review | [后台填写指南](SUBMISSION-GUIDE.zh-CN.md) · [审核说明 / Review notes](STORE-LISTING.md) · [隐私政策 / Privacy](../PRIVACY.md) |
+| 校验 / Verification | [验收摘要 / Summary](VERIFICATION.md) · [SHA-256](tango-paper-trader-0.3.59.zip.sha256) · [45 个文件 / Per-file hashes](PACKAGE-SHA256.json) |
+| 发布 / Release | [中英文说明 / Release notes](RELEASE-NOTES.md) · [GitHub v0.3.59](https://github.com/nopapername/tango-paper-trader/releases/tag/v0.3.59) |
 
-## 商店图像 / Store images
+## 此版重点 / Highlights
 
-现有5张 JPEG 均为1280×800，真实拍摄于0.3.38，保留其拍摄版本，不标注为0.3.58新截图：
+适配新版 GMGN 普通、组合及详情页内嵌战壕，修正双档模拟快买尺寸、金额和跨链识别。详情面板区分 GMGN 市值与按总供应量估算的 FDV，修复图表恢复和复盘标记。详见[验收记录](../docs/development/GMGN-ACCEPTANCE-0.3.59.zh-CN.md)。
 
-1. [SOL 战壕](screenshot-05-trenches-sol.jpg)
-2. [BSC 战壕](screenshot-04-trenches-bsc.jpg)
-3. [交易面板](screenshot-01-trading.jpg)
-4. [买卖复盘](screenshot-02-replay.jpg)
-5. [刷新补画](screenshot-03-chart-refresh.jpg)
+This release updates paper buttons for single-chain, combined and embedded Trenches. It distinguishes GMGN's market cap from estimated FDV and improves chart recovery and trade replay.
 
-[440×280推广图](promo-440x280.png)。这些旧截图未展示组合链、今日盈亏标签或后续缩放UI。提交时请按真实功能选择图像。
+## 图片 / Images
 
-Existing screenshots are real 0.3.38 captures, not new 0.3.58 screenshots. They do not demonstrate combined trenches or later UI changes.
+以下五张 1280×800 截图拍摄于 0.3.38，未展示当前组合战壕、复盘笔记、今日盈亏和缩放界面。提交前请核对截图与当前界面的一致性。另有 [440×280 推广图](promo-440x280.png)。
 
-扩展弹窗提供插件详细使用教程，并在隐私入口旁显示作者 @oooooyoung 的 X 主页链接；仅在点击后打开外部页面。
+These five 1280×800 screenshots show version 0.3.38. Review them before submission. They predate combined Trenches, token notes, daily PnL and panel resizing.
 
-The popup includes the detailed plugin guide and author @oooooyoung X profile next to Privacy. External pages open only when clicked.
-
-## 0.3.58 更新
-
-代币复盘：在详情交易面板的买入余额上方点击带笔记图标的“代币复盘”，用一个输入框记录买前想法、认错提醒或交易总结。每条链、每个合约、浏览器本地日期各保存一份；未交易和已清仓代币也可记录。盈亏日历中的“每日复盘”按日期及链回看和编辑。笔记只在当前浏览器本地保存，不自动上传；每份最多4,000字符，独立空间1 MiB。JSON备份包含笔记；导入不含笔记的旧备份会保留现有笔记。
-
-详情页内嵌战壕同样支持模拟快买。战壕模拟买入后可跟随已读取的GMGN“买后代币详情”设置：新标签打开、当前页跳转或不打开；单链及组合页首次使用时请打开一次GMGN自定义弹窗同步该选择，未读取时保留不打开行为。
-
-[中英文发布说明](RELEASE-NOTES.md)；完整回归1,389项通过。最终在线验收范围及限制见 VERIFICATION.md。现有截图仍为真实0.3.38旧版截图，未展示代币笔记或当前紧凑入口；请勿将其标注为0.3.58截图。
-
-## 谷歌商店只上传一个ZIP
-
-直接上传 `tango-paper-trader-0.3.58.zip`，无需解压。文案、隐私政策、截图及填写教程以本目录普通文件保留，不打包成第二个ZIP。校验文件不需要上传商店。
-
-Upload only `tango-paper-trader-0.3.58.zip` to the Chrome Web Store. Store text, privacy policies and screenshots remain ordinary files in this folder.
-
-0.3.58 适配 GMGN 新版详情报价区域，改善新币实时市值与模拟快买。可在确认窗选择永久免提示，并在设置重新开启。中文弹窗入口显示“设置 & 数据面板”。
-
-Version 0.3.58 supports the updated GMGN quote layout for newly listed tokens. It improves live market caps and paper quick buys, and lets users skip future confirmation prompts or turn them back on in Settings.
+1. [SOL 战壕 / SOL Trenches](screenshot-05-trenches-sol.jpg)
+2. [BSC 战壕 / BSC Trenches](screenshot-04-trenches-bsc.jpg)
+3. [交易面板 / Trading panel](screenshot-01-trading.jpg)
+4. [买卖复盘 / Trade replay](screenshot-02-replay.jpg)
+5. [刷新补画 / Chart redraw](screenshot-03-chart-refresh.jpg)

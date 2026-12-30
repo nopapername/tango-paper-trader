@@ -159,6 +159,47 @@ function jsonResponse(payload, url = 'https://gmgn.ai/api/token/quote') {
   };
 }
 
+test('passive tap skips disabled and unrelated requests and resumes with a fresh snapshot', async () => {
+  let active='false', clones=0;
+  const loaded=loadPageMain(async url=>({...jsonResponse({},url),clone(){
+    clones++;return {json:async()=>({address:EVM_ADDRESS,priceUsd:2})};
+  }}));
+  loaded.context.document.querySelector=()=>({getAttribute:()=>active});
+  await loaded.context.fetch('/api/token/quote');
+  active='true';
+  for(const url of ['/api/profile?token=x','/news/feed','http://gmgn.ai/api/token/quote','https://unrelated.example/api/token/quote'])await loaded.context.fetch(url);
+  assert.equal(clones,0);
+  await loaded.context.fetch('/api/token/quote');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(clones,1);
+  assert.equal(loaded.published.length,1);
+});
+
+test('switching off during fetch or XHR prevents parsing, publication and disabled cache replay',async()=>{
+  const first=deferred(), second=deferred();
+  let active='true', clones=0, parses=0;
+  const loaded=loadPageMain(()=>first.promise);
+  loaded.context.document.querySelector=()=>({getAttribute:()=>active});
+  const xhr=new loaded.context.XMLHttpRequest();
+  xhr.open('GET','/api/token/quote');
+  xhr.send();
+  xhr.status=200;
+  Object.defineProperty(xhr,'responseText',{get(){parses++; return '{}';}});
+  const req=loaded.context.fetch('/api/token/quote');
+  const response={...jsonResponse({}),clone(){clones++;return {json:()=>second.promise};}};
+  active='false';
+  first.resolve(response);await req;
+  xhr.dispatch('load');
+  assert.equal(clones+parses,0);
+  active='true';
+  await loaded.context.fetch('/api/token/quote');
+  assert.equal(clones,1);
+  active='false';
+  second.resolve({address:EVM_ADDRESS,priceUsd:2});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(loaded.published,[]);
+});
+
 test('delayed fetch response keeps its request-start chain after identical-address navigation', async () => {
   const gate = deferred();
   const loaded = loadPageMain(() => gate.promise);

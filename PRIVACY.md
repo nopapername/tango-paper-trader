@@ -1,6 +1,6 @@
 # Tango Paper Trader — 隐私政策 / Privacy Policy
 
-更新日期 / Last updated: 2026-10-16
+更新日期 / Last updated: 2026-12-30
 
 适用产品 / Product: Tango Paper Trader Chrome extension, version 0.3.45 and later unless replaced by a newer policy.
 
@@ -19,6 +19,8 @@ Tango 是独立于 GMGN 的免费模拟交易练习工具，不连接钱包、�
 用户输入的模拟本金、预设、费用、语言等设置，以及模拟余额、仓位、成交、盈亏日统计、校准记录保存在当前浏览器的 chrome.storage.local。会话免确认状态使用 chrome.storage.session。复盘使用单独的、有容量限制的本地行情缓存。代币复盘笔记（链、合约、日期、留言、更新时间）使用独立的 chrome.storage.local 存储，不上传，不经过网页行情消息通道。没有 Tango 云账户或账户同步服务器，不使用广告追踪或统计 SDK。
 
 ### 2. 对外请求与第三方
+
+从 0.3.59 起，持仓抽屉仅通过 HTTPS 从 gmgn.ai、gmgnstatic.com 及其子域载入代币图标，不发送来源页地址。图标服务方可能收到请求的图标路径、IP 地址和访问时间。其他来源显示代币首字母。
 
 - GMGN（gmgn.ai）：原网页继续请求自己的行情和图表资源。Tango 被动复用数据；仅在原生图表的已识别空白 iframe 中，可能重新载入 GMGN 原有图表文档，不获取新的图表代码来源。GMGN 的网站行为适用其自身政策。
 - CoinGecko（api.coingecko.com）：查询原生币/USD 参考价格，请求包含公开币种标识。
@@ -61,6 +63,8 @@ On gmgn.ai, it reads public token names, chains, contract addresses, prices, mar
 Paper principal, presets, fees, language/settings, balances, positions, fills, daily PnL and calibration records use chrome.storage.local in the current browser profile. Session-level confirmation suppression uses chrome.storage.session. A separate bounded local market cache supports replay. Token-review notes (chain, contract, local date, text and update time) use separate chrome.storage.local data and are not uploaded or sent through the page market-data bridge. There is no Tango cloud account/sync server, advertising tracker or analytics SDK.
 
 ### 2. External requests and providers
+
+From version 0.3.59, the positions drawer loads token icons only over HTTPS from gmgn.ai, gmgnstatic.com and their subdomains. No referrer is sent. Icon providers may receive the requested icon path, IP address and access time. Other origins fall back to a token initial.
 
 - GMGN (gmgn.ai): the original site continues loading its own market/chart resources. Tango reuses observations and may reload GMGN's existing chart document only inside an identified, persistently empty native chart iframe; it does not obtain a new source of chart code. GMGN operates its site under its own policies.
 - CoinGecko (api.coingecko.com): native-asset/USD reference requests include public coin identifiers.

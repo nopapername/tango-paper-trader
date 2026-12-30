@@ -40,7 +40,7 @@ function validPosition(overrides = {}) {
 
 test('strict state rejects durable observation provenance later than its owning boundary', () => {
   const settings = State.normalizeSettings({});
-  for (const field of ['quoteObservedAtOriginal', 'nativePriceObservedAtOriginal']) {
+  for (const field of ['quoteObservedAtOriginal', 'nativePriceObservedAtOriginal', 'marketCapObservedAt', 'priceObservedAt']) {
     const value = State.createInitialState({ now: 1 });
     value.trades = [validTrade({ [field]: 1_001 })];
     assert.throws(

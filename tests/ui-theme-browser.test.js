@@ -277,7 +277,7 @@ test('local Chrome shadow DOM content controls and summaries remain readable in 
 test('replay dialog keeps close control inside narrow windows in both themes',()=>{
  const tempRoot=fs.mkdtempSync(path.join(os.tmpdir(),'tango-replay-layout-'));
  try{
-  const scripts=['src/core/chains.js','src/shared/i18n.js','src/shared/format.js','src/shared/trade-replay.js'];
+  const scripts=['src/core/chains.js','src/core/supply.js','src/shared/i18n.js','src/shared/format.js','src/shared/trade-replay.js'];
   const html=`<!doctype html><html><head><meta charset="utf-8"><title>REPLAY_PENDING</title><style>${source('src/dashboard/dashboard.css')}</style></head><body><button id="start">start</button>${scripts.map(f=>`<script>${source(f)}</script>`).join('')}<script>
   window.chrome={runtime:{sendMessage:async()=>({ok:true,cache:{}})}};
   (async()=>{try{const results=[];const state={trades:[{chain:'bsc',tokenAddress:'0x1111111111111111111111111111111111111111',side:'BUY',executedAt:Date.now(),executionPriceUsd:2,amountNative:1,quantity:1}]};

@@ -283,6 +283,20 @@ function loadChartBridge({
   };
 }
 
+test('an inferred cap is labelled on market-cap axes only', () => {
+  for (const [axisHint, anchors, expected] of [
+    ['MARKET_CAP', ['$5K', '$6K', '$7K'], 'Paper Sell · ≈$6.00K'],
+    ['PRICE', ['$1', '$2', '$3'], 'Paper Sell · $2.0000']
+  ]) {
+    const chart = loadChartBridge();
+    anchors.forEach((text, i) => chart.api.record(chart.canvasContext, text, 950, 400 - i * 100));
+    const marker = { id: 'sell', side: 'SELL', marketCap: 6000, price: 2, label: 'Paper Sell', capEstimated: true };
+    chart.markers({ chain: 'bsc', tokenAddress: BSC_ADDRESS, currentMarketCap: 6000,
+      currentPrice: 2, markers: [marker] }, { axisHint, frameGeneration: 1, probeId: 'test:1' });
+    assert.equal(chart.api.overlayNodes()[0].children[0].children[0].textContent, expected);
+  }
+});
+
 test('BUY and SELL numeric labels survive replay, actual close clicks hide one line, and reload repaints', async (t) => {
   for (const scenario of [
     { axisHint: 'MARKET_CAP', anchors: ['$5K', '$6K', '$7K'], buy: 6_000, sell: 6_500,
@@ -648,6 +662,7 @@ test('invalid producer marker records cannot replace or clear current chart stat
     ['invalid side', { ...validMarker, side: 'HOLD' }],
     ['non-finite market cap', { ...validMarker, marketCap: Number.NaN, price: 2 }],
     ['negative market cap', { ...validMarker, marketCap: -1, price: 2 }],
+    ['non-boolean cap estimate', { ...validMarker, capEstimated: 'false' }],
     ['non-finite price', { ...validMarker, marketCap: 6_000, price: Number.POSITIVE_INFINITY }],
     ['negative price', { ...validMarker, marketCap: 6_000, price: -1 }],
     ['no usable coordinate', { ...validMarker, marketCap: 0, price: 0 }],
@@ -1477,6 +1492,32 @@ test('card market-cap entry uses the verified position average across buys and p
         ? { ...trade, quoteSource: 'TANGO_FALLBACK', marketCapUsd: 3200 } : trade), labels });
     assert.equal(mixed.markers.filter(marker => marker.side === 'BUY').length, 0);
   }
+});
+
+test('repeated buys keep display estimates separate from the raw entry average through partial sales', () => {
+  const settings = State.normalizeSettings({ slippageBps: 0, platformFeeBps: 0, chains: { base: { networkFeeNative: 0 } } });
+  const token = { chain: 'base', address: BSC_ADDRESS, symbol: 'ESTIMATE_TEST',
+    metadataSource: 'GMGN_NETWORK', metadataVerified: true };
+  const initial = State.createInitialState({ now: 1, initialBalances: { base: 10 } });
+  initial.initialized = true;
+  const quote = { chain: 'base', address: BSC_ADDRESS, source: 'GMGN_NETWORK',
+    valuationMode: 'PRICE', priceProvenance: 'OBSERVED_PRICE', nativePriceUsd: 2000,
+    nativePriceObservedAt: 2000, observedAt: 2000, priceUsd: .000076, marketCapUsd: 76000,
+    totalSupply: 1e9, supplySource: 'GMGN_EXACT' };
+  const buy = Engine.executeBuy(initial, { token, quote, amountNative: 1 }, settings, 2000);
+  const lower = { ...quote, observedAt: 3000, priceUsd: .000038,
+    marketCapSource: 'TANGO_POSITION_HISTORY', marketCapObservedAt: 2000, paperFallback: true };
+  const added = Engine.executeBuy(buy.state, { token, quote: lower, amountNative: 1 }, settings, 3000);
+  const sold = Engine.executeSell(added.state, { token, quote: lower, percent: 50 }, settings, 4000);
+  const saved = State.normalizeState(JSON.parse(JSON.stringify(sold.state)), settings, { strict: true });
+  const position = saved.positions[Engine.positionKey('base', BSC_ADDRESS)];
+  assert.equal(position.averageEntryMarketCap, 76000);
+  assert.equal(saved.trades[0].entryMarketCapUsd, 76000);
+  assert.equal(saved.trades[0].entryMarketCapDisplayUsd, 57000);
+  assert.equal(position.entryMarketCapDisplayUsd, 57000);
+  const payload = buildPayload({ current: { token, quote: lower }, position, trades: saved.trades, labels });
+  assert.deepEqual(payload.markers.map(m => m.marketCap), [57000, 38000]);
+  assert.ok(payload.markers.every(m => m.capEstimated === true));
 });
 
 test('first identified marker reuses current axis labels captured after an unidentified clear', () => {

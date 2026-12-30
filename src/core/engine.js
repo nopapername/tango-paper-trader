@@ -527,6 +527,31 @@
       ?? safeDurableObservedAt(quote?.nativePriceObservedAt, boundary);
   }
 
+  // The execution valuation may pair an observed unit price with a historical
+  // or provisional cap. Preserve the field's own evidence for replay only.
+  function marketCapEvidence(quote, now) {
+    const source = String(quote.marketCapSource || quote.source || '').trim().toUpperCase();
+    const observedAt = quote.marketCapObservedAt ?? quote.originalObservedAt ?? quote.observedAt;
+    return {
+      marketCapSource: source.length <= 100 ? source : '',
+      marketCapObservedAt: safeDurableObservedAt(observedAt, now) ?? 0,
+      priceObservedAt: safeDurableObservedAt(
+        quote.priceObservedAt ?? quote.originalObservedAt ?? quote.observedAt, now
+      ) ?? 0
+    };
+  }
+
+  function entryCapDisplay(existing, trade, existingCost, addedCost, nextCost) {
+    // Standalone engine consumers can omit the optional display helpers.
+    if (!Tango.Supply?.fillMarketCap) return {};
+    const { cap, capEstimated } = Tango.Supply.fillMarketCap(trade);
+    const previous = Tango.Supply.entryMarketCap(existing);
+    if (!cap || (existingCost > 0 && !previous.cap)) return { entryMarketCapDisplayUsd: 0 };
+    if (!capEstimated && !previous.capEstimated) return {};
+    const display = (existingCost * (previous.cap || 0) + addedCost * cap) / nextCost;
+    return { entryMarketCapDisplayUsd: positiveFinite(display) ? display : 0 };
+  }
+
   function feeFor(amountNative, settings) {
     return Number(amountNative) * Number(settings.platformFeeBps || 0) / 10_000;
   }
@@ -910,6 +935,7 @@
       side: 'BUY', quantity: roundedQuantity, amountNative: roundedAmountNative,
       observedPriceUsd, executionPriceUsd: roundedExecutionPriceUsd,
       marketCapUsd: quoteMarketCapUsd, liquidityUsd: quoteLiquidityUsd, nativePriceUsd,
+      ...marketCapEvidence(order.quote, now),
       nativeSymbol: nativeSymbol(chain), slippageBps: executionSettings.slippageBps,
       platformFeeNative: roundedPlatformFeeNative, networkFeeNative: roundedNetworkFeeNative,
       realizedPnlNative: 0, realizedPnlUsd: 0,
@@ -941,6 +967,7 @@
       metadataSource, quantity: roundedNextQuantity, costBasisNative: roundedNextCost,
       averageEntryPriceUsd: roundedAverageEntryPriceUsd,
       averageEntryMarketCap: roundedAverageEntryMarketCap, realizedPnlNative: existingRealizedPnlNative,
+      ...entryCapDisplay(existing, trade, existingCost, amountNative, nextCost),
       lastPriceUsd: observedPriceUsd, lastMarketCapUsd: coherentPositionMarketCap(
         observedPriceUsd, quoteMarketCapUsd, executionTotalSupply,
         { ...existing, valuationMode: positionValuationMode, supplySource: executionSupply.supplySource,
@@ -1115,7 +1142,9 @@
       side: 'SELL', quantity: roundedQuantity, amountNative: roundedNetProceedsNative,
       observedPriceUsd, executionPriceUsd: roundedExecutionPriceUsd,
       marketCapUsd: quoteMarketCapUsd, liquidityUsd: quoteLiquidityUsd,
+      ...marketCapEvidence(order.quote, now),
       entryMarketCapUsd, nativePriceUsd, nativeSymbol: nativeSymbol(chain),
+      ...(existing.entryMarketCapDisplayUsd == null ? {} : { entryMarketCapDisplayUsd: existing.entryMarketCapDisplayUsd }),
       slippageBps: executionSettings.slippageBps,
       platformFeeNative: roundedPlatformFeeNative, networkFeeNative: roundedNetworkFeeNative,
       realizedPnlNative: roundedRealizedPnlNative, realizedPnlUsd: roundedRealizedPnlUsd,

@@ -479,6 +479,32 @@ test('generic native price requires the exact GMGN major-coin endpoint and a non
 });
 
 
+test('FDV is not a market cap observation and cannot refresh an older cap', () => {
+  const address = '0x1111111111111111111111111111111111111111';
+  assert.deepEqual(Quotes.extract({ address, fdv: 7891000000 }, 'eth', 500), []);
+  const [previous] = Quotes.extract({ address, market_cap: 4670000000 }, 'eth', 501);
+  const [update] = Quotes.extract({ address, price_usd: '4.68', fdv: 7891000000 }, 'eth', 502);
+  assert.equal(update.priceUsd, 4.68);
+  assert.equal(update.marketCapUsd, 0);
+  assert.equal(update.marketCapSource, '');
+  assert.equal(update.marketCapObservedAt, 0);
+  const merged = Quotes.mergeObservation(previous, update);
+  assert.equal(merged.marketCapUsd, 4670000000);
+  assert.equal(merged.marketCapObservedAt, 501);
+  const [explicit] = Quotes.extract({ address, market_cap: '4.7B', fdv: '7.891B' }, 'eth', 503);
+  assert.equal(explicit.marketCapUsd, 4700000000);
+});
+
+test('FDV consistency checks still protect prices and supplies without promoting FDV to MC', () => {
+  const address = '0x1111111111111111111111111111111111111111';
+  const [match] = Quotes.extract({ address, price: 3, total_supply: 1000, fdv: 3000 }, 'eth', 500);
+  assert.equal(match.priceUsd, 3);
+  assert.equal(match.totalSupply, 1000);
+  assert.equal(match.marketCapUsd, 0);
+  const [conflict] = Quotes.extract({ address, price_usd: 3, total_supply: 1000, fdv: 5000 }, 'eth', 501);
+  assertAmbiguousContradictoryDimensions(conflict);
+});
+
 test('explicit USD market cap wins over generic pool quote units without invalidating USD observations', () => {
   const address = '0x1111111111111111111111111111111111111111';
   for (const [genericKey, explicitKey] of [['market_cap', 'market_cap_usd'], ['marketCap', 'marketCapUsd']]) {

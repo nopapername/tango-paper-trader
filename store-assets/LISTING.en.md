@@ -1,35 +1,35 @@
-# Tango Paper Trader English listing
+# Tango Paper Trader English listing · 0.3.59
 
-Version 0.3.58
+Name — Tango Paper Trader
 
-Name: Tango Paper Trader
+Short description — Paper trade tokens across six GMGN chains with local, bilingual portfolio analytics.
 
-Short description: Paper trade tokens across six GMGN chains with local, bilingual portfolio analytics.
+## Detailed description
 
-Detailed description:
+Tango is a free, independent tool for practicing meme token trades on GMGN. Use simulated funds to enter a position, add to it, sell in stages or recover your principal. No wallet connection is required. Tango never signs or broadcasts real trades. Use only the controls labeled for paper trading.
 
-Tango is a completely free Meme paper-trading practice tool independent of GMGN. Practice entries, scaling, percentage exits and recovering principal using simulated funds. It does not connect wallets, sign transactions or broadcast real trades.
+Quick buys in Trenches
 
-Use independent accounts on Solana, BSC, Ethereum, Base, Robinhood Chain and X Layer. Compatible trench cards offer labeled paper quick buys and native-asset holding-value badges. Token-detail panels show quotes, market caps and PnL, with percentage sells and a recover-principal action.
+Practice on Solana, BSC, Ethereum, Base, Robinhood Chain and X Layer. Each chain has its own simulated balance and positions. Paper quick buys work in the main trenches and in trenches embedded on token pages.
 
-Review recorded buy/sell points from History or token detail pages. A dashed fill-to-fill path is explicitly labeled as non-market history when complete market data is unavailable. Compatible charts support virtual entry/exit lines. Use PnL calendars, daily-report PNGs, trade-result images, CSV exports and full-account JSON backups. English/Chinese and light/dark themes are supported.
+On a single chain, the first button follows the GMGN column amount and the second follows the corresponding preset. A confirmed blank field uses a positive paper fallback. Zero or invalid input disables that action. In combined trenches, each card uses Tango native-asset presets 1 and 2 for its own chain. The balance and daily PnL show which account you are viewing.
 
+Version 0.3.59 adapts to the updated GMGN layout, follows all four button sizes and fits narrow columns. Open GMGN Custom once to sync your after-buy preference. Choose a new tab, the current tab or no navigation. Tango stays on the page until it reads that preference.
 
-Paper data stays in the current browser. Tango reads public GMGN market observations and may request reference quotes from CoinGecko and DEX Screener. Simulated results do not guarantee live performance. Site changes and missing quotes can limit compatibility.
+Valuation and PnL
 
-Alongside token quantity, the detail trading panel displays the holding value in the chain native asset (such as SOL or BNB). Unavailable valuations show a placeholder; execution calculations are unchanged.
+The detail panel shows token quantity, holding value in the native asset, market cap and PnL. It prioritizes explicitly reported market cap. When only a verified unit price and exact total supply are available, “≈” marks the estimated fully diluted valuation (FDV), which can differ from circulating market cap.
 
-The bottom Today PnL bar shows realized net PnL from sells on the current chain for the browser's local date. It starts a new daily total at midnight, excludes unrealized PnL, and preserves balances, positions and historical calendar records.
+Today's PnL shows realized net PnL for the selected chain on the browser's local date. It excludes unrealized gains and losses. Each new day starts a new total without resetting balances, positions or calendar history. Drag the edges or corners of the panel and PnL bar to resize each independently from 75% to 150%. Click ↺ to restore the default size.
 
-Drag an edge or corner to resize the bottom PnL bar and detail trading panel proportionally (75%–150%). Text and controls scale together; each surface remembers its size. Click ↺ to restore the default size. Resizing does not change trading, quotes, PnL calculations, balances or positions.
+Review and backup
 
-In single-chain trenches, the primary paper button follows the explicit GMGN column amount and the secondary button follows its current native preset. Empty values retain a positive paper fallback; explicit zero or invalid values disable the affected action. Combined cards use Tango native-coin buy presets 1 and 2 for their own chain, without converting GMGN mixed-column amounts.
+See simulated trade lines on compatible charts and inspect fills from History or a token page. When market history is incomplete, dashed lines only connect recorded fills. Write a token note above the buy balance and review or edit notes by date and chain in the PnL calendar. Export daily reports, trade images, CSV history and JSON backups with notes. Importing an older backup without notes preserves existing notes.
 
-The popup includes the detailed plugin guide and author @oooooyoung X profile next to Privacy. External pages open only when clicked.
+Choose English or Simplified Chinese and light or dark mode. A request to skip future confirmations takes effect after a successful fill. Re-enable confirmations in Settings. The popup links to the guide, privacy policy and author profile.
 
+Data and external services
 
-Token review: use the compact note-icon button above the buy balance to write entry ideas, invalidation reminders or a trade summary in one field. One note is saved per chain, contract and browser-local date, including tokens not yet traded or already closed. Daily review in the PnL calendar filters notes by date and chain for reading/editing. Notes stay in this browser and are not automatically uploaded: up to 4,000 characters per note within a separate 1 MiB budget. JSON backups include notes; older backups without notes preserve existing notes on import.
+Paper accounts and notes stay in this browser. Tango reads public GMGN market data and may request quotes from CoinGecko and DEX Screener, GMGN sounds and token icons from permitted hosts. Turning off the master switch stops parsing market responses. “Open GMGN” uses code X9cuc5jd. GMGN may establish a referral relationship. No fee discount is promised and no referral is required for paper trading.
 
-Embedded detail-page trenches also support paper quick buys. After a paper buy, Tango follows the observed GMGN after-buy setting: new tab, same-tab navigation or no opening. Open GMGN Custom once per single-chain/combined view to synchronize this preference; until observed, no navigation occurs.
-
-Version 0.3.58 supports the updated GMGN quote layout for newly listed tokens. It improves live market caps and paper quick buys, and lets users skip future confirmation prompts or turn them back on in Settings.
+Site changes, missing data and delays can affect display and simulated results. Simulated results do not guarantee real returns.

@@ -54,6 +54,7 @@ function harness({ enabled = true, healthy = false, title = 'Financial Chart', h
     await Promise.resolve(); await Promise.resolve();
   };
   return { context, frame, doc, attrs, flush, get reads() { return reads; },
+    selectDetail() { enabled = true; observerCallback([{type:'attributes',attributeName:'data-tango-active',target:host}]); },
     get pendingTimers() { return timers.size; },
     notify: records => observerCallback?.(records),
     mutate: () => observerCallback?.([{ type: 'attributes', attributeName: 'src', target: frame }]),
@@ -76,6 +77,17 @@ test('healthy, disabled and unrelated iframe documents are never replaced', asyn
     const loaded = harness(options);
     await loaded.flush(50); await loaded.flush(2500);
     assert.equal(loaded.attrs.has('srcdoc'), false, JSON.stringify(options));
+  }
+});
+
+test('a preloaded chart remains recoverable on a later detail route only for the exact same frame and source', async()=>{
+  for(const replaced of [true,false]) {
+    const h=harness({enabled:false});await h.flush(50);await h.flush(125000);
+    assert.equal(h.reads,0);
+    if(replaced)h.frame.setAttribute('src','blob:https://gmgn.ai/other');
+    h.selectDetail();await h.flush(50);await h.flush(2500);
+    assert.equal(h.context.__capturedTest.size,0);
+    assert.equal(h.attrs.get('srcdoc'),replaced?undefined:TEMPLATE);
   }
 });
 
@@ -132,6 +144,38 @@ test('chart recovery stays in the site MAIN world and never executes site HTML i
  assert.doesNotMatch(recovery,/chrome\.|browser\.|eval\s*\(|new\s+Function|document\.write|createElement\(['"]script/);
  assert.match(recovery,/frame\.setAttribute\('srcdoc', html\)/);
  for(const file of ['popup.html','dashboard.html','privacy.html'])assert.doesNotMatch(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),/srcdoc|page-main\.js|chart-main\.js/);
+});
+
+test('same-directory TradingView 33 bundles resolve relative paths, failures expose only reason codes',async()=>{
+  const html=TEMPLATE.replace('32.0.6','33.0.0').replaceAll('src="bundles/','src="./bundles/');
+  const loaded=harness({html});await loaded.flush(50);await loaded.flush(2500);
+  assert.equal(loaded.attrs.get('srcdoc'),html);
+  for (const rejected of [html.replace('gmgn.ai','unknown.example'),html.replace('runtime.123','other.123'),html.replace('library.123','unknown.123')]){
+    const other=harness({html:rejected});await other.flush(50);await other.flush(2500);
+    assert.equal(other.attrs.has('srcdoc'),false);
+    assert.match(other.attrs.get('data-tango-chart-template'),/^(BASE_ORIGIN|RUNTIME|LIBRARY)$/);
+  }
+});
+
+test('GMGN 33.0.6 chart directory recovers only original same-directory TradingView bundles',async()=>{
+  const html=TEMPLATE.replace('_next/static/trading-view/32.0.6/', 'static/trading-view/33.0.6/');
+  const actual=harness({html});await actual.flush(50);await actual.flush(2500);
+  assert.equal(actual.attrs.get('srcdoc'),html);
+  for(const bad of [html.replace('33.0.6','33.0.60'), html.replace('static/', 'fake/'),
+    html.replace('bundles/library', '../bundles/library'),html.replace('gmgn.ai','evil.example'),
+    html.replace('bundles/runtime.123.js','https://external.example/bundles/runtime.123.js')]) {
+    const other=harness({html:bad});await other.flush(50);await other.flush(2500);
+    assert.equal(other.attrs.has('srcdoc'),false);
+  }
+});
+
+test('unknown chart base reports only public path categories and never copies query or identifiers',async()=>{
+  const html=TEMPLATE.replace('32.0.6/', '33.0.0-beta/private-key-9999/?secret=value');
+  const loaded=harness({html});await loaded.flush(50);await loaded.flush(2500);
+  assert.equal(loaded.attrs.has('srcdoc'),false);
+  assert.equal(loaded.attrs.get('data-tango-chart-template'),'BASE_PATH');
+  assert.equal(loaded.attrs.get('data-tango-chart-path'),'/_next/static/trading-view/33.0.0-beta/*/');
+  assert.doesNotMatch([...loaded.attrs.values()].join(' '),/secret|private-key/);
 });
 
 test('chart recovery rejects external script origins and mismatched static paths', async () => {

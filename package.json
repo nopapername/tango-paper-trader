@@ -1,6 +1,6 @@
 {
   "name": "tango-paper-trader",
-  "version": "0.3.58",
+  "version": "0.3.59",
   "private": true,
   "description": "Bilingual GMGN paper trading Chrome extension",
   "scripts": {

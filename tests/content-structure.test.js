@@ -60,7 +60,7 @@ test('marker delivery stores one latest payload while signatures remain frame-lo
 });
 
 test('content resolves account and settings from the active GMGN chain', () => {
-  assert.match(source, /const route = Tango\.Chains\.fromUrl\(location\.href\);[\s\S]*?if \(route\) return route;[\s\S]*?if \(!combinedTrench\(\)\) return null;/);
+  assert.match(source, /const route = Tango\.Chains\.fromUrl\(location\.href\);[\s\S]*?if \(!combinedTrench\(\)\) return route \|\| null;[\s\S]*?runtime\.lastSingleChainId/);
   assert.match(source, /function activeAccount\(\)/);
   assert.match(source, /runtime\.state\.accounts\[chain\.id\]/);
   assert.match(source, /function chainSettings\(\)/);
@@ -244,7 +244,7 @@ test('quick-buy lifecycle has a cheap 750ms drift probe and observes presentatio
   assert.match(source, /function probeQuickBuyHealth\(\)/);
   assert.match(source, /Tango\.GMGN\.quickBuyNeedsReconcile\?\.\(\)/);
   assert.match(source, /setInterval\(probeQuickBuyHealth, 750\)/);
-  assert.match(start, /attributeFilter:\s*\['href', 'class', 'style', 'data-testid', 'data-addr', 'data-address', 'data-token-address', 'data-symbol'\]/);
+  assert.match(start, /attributeFilter:\s*\['href', 'class', 'style', 'data-testid', 'data-addr', 'data-address', 'data-token-address', 'data-symbol',\s*'data-trenches-token-chain', 'data-trenches-token-address', 'data-trenches-token-page'\]/);
 });
 
 

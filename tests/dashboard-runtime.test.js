@@ -8,6 +8,7 @@ global.Tango = {};
 const Chains = require('../src/core/chains.js');
 require('../src/shared/i18n.js'); require('../src/shared/format.js');
 const DailyReport = require('../src/shared/daily-report.js');
+const Supply = require('../src/core/supply.js');
 const dashboardSource = fs.readFileSync(path.resolve(__dirname, '../src/dashboard/dashboard.js'), 'utf8');
 require('../src/dashboard/model.js');
 const DashboardModel = global.Tango.DashboardModel;
@@ -132,7 +133,7 @@ async function loadDashboard({
   );
   assert.notEqual(source, dashboardSource, 'dashboard test harness must replace startup');
   const Tango = {
-    VERSION: 'test', Chains, DailyReport,
+    VERSION: 'test', Chains, DailyReport, Supply,
     I18n: {
       resolveLanguage: (value) => value || 'en',
       t: (key, _language, vars) => key === 'onboardingCapitalAllocation'
@@ -535,6 +536,21 @@ test('multi-character history search retains focus and updates filtered results 
   assert.equal(search.value, 'ethyx');
   assert.doesNotMatch(dashboard.element('#history-results').innerHTML, /ETHY/);
   assert.match(dashboard.element('#history-results').innerHTML, /noTrades/);
+});
+
+test('history and PNG hide the internal cap when only an observed execution price is available', async () => {
+  const state = stateFixture();
+  Object.assign(state.trades[0], { amountNative: .1, executionPriceUsd: .000038, observedPriceUsd: .000038,
+    marketCapUsd: 3200, marketCapSource: 'TANGO_FALLBACK', marketCapObservedAt: 0,
+    priceProvenance: 'OBSERVED_PRICE', quoteSource: 'GMGN_DETAIL' });
+  const dashboard = await loadDashboard({ initialState: state });
+  dashboard.api.runtime.tab = 'history';
+  dashboard.api.render();
+  assert.match(dashboard.app.innerHTML, /\$0\.000038/);
+  assert.doesNotMatch(dashboard.app.innerHTML, /\$3200/);
+  await dashboard.api.shareTrade('eth');
+  const exit = dashboard.canvasCalls.find(call => call.args[0].includes('exitMc'));
+  assert.match(exit.args[0], /—/);
 });
 
 test('history labels market-cap-derived fills without rendering the synthetic token price', async () => {

@@ -465,6 +465,18 @@ test('token quote requests validate addresses before provider access and normali
   assert.match(String(loaded.fetchCalls[0][0]), /0xa111111111111111111111111111111111111111$/);
 });
 
+test('DEX provider fallback keeps the observed unit price but never substitutes FDV for market cap', async () => {
+  const address = '0x1111111111111111111111111111111111111111';
+  const loaded = loadBackground(async (url) => jsonResponse([{
+    baseToken: { address }, priceUsd: '4.68', fdv: 7891000000,
+    marketCap: url.includes('/base/') ? 4670000000 : null
+  }]));
+  const quote = await loaded.context.getTokenQuote('eth', address);
+  assert.equal(quote.priceUsd, 4.68);
+  assert.equal(quote.marketCapUsd, 0);
+  assert.equal((await loaded.context.getTokenQuote('base', address)).marketCapUsd, 4670000000);
+});
+
 test('non-finite provider prices never enter native or token caches', async () => {
   const address = '0x1111111111111111111111111111111111111111';
   const token = loadBackground(async () => jsonResponse([{

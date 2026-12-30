@@ -31,6 +31,7 @@ const RealEngine = require('../src/core/engine.js');
 const StateCoordinator = require('../src/core/state-coordinator.js');
 const GMGNQuotes = require('../src/adapters/gmgn-quotes.js');
 const RealGMGN = require('../src/adapters/gmgn.js');
+const TradeReplay = require('../src/shared/trade-replay.js');
 const RealMarkers = require('../src/content/markers.js');
 const contentSource = fs.readFileSync(path.resolve(__dirname, '../src/content/content.js'), 'utf8');
 const START = "  start().catch((error) => console.error('[Tango Paper Trader]', error));";
@@ -660,6 +661,18 @@ function chartReadyResponse(probe, identity) {
 function chartReadyIdentity(chain, address) {
   return { chain, address };
 }
+
+test('the offscreen preloaded trench chart waits for detail navigation without disabling quote capture', () => {
+  const loaded=loadContent({href:'https://gmgn.ai/?chain=eth'});
+  loaded.api.render();
+  assert.equal(loaded.host.getAttribute('data-tango-active'),'false');
+  loaded.context.location.href='https://gmgn.ai/eth/token/'+ADDRESS_A;
+  loaded.api.render();
+  assert.equal(loaded.host.getAttribute('data-tango-active'),'true');
+  loaded.context.location.href='https://gmgn.ai/?chain=eth';
+  loaded.api.render();
+  assert.equal(loaded.host.getAttribute('data-tango-active'),'false');
+});
 
 test('throwing contentDocument still receives its own sanitized MCAP frame context', () => {
   const widgetOptions = new URLSearchParams({
@@ -1849,6 +1862,172 @@ function seedHeldDetailPosition(loaded, marketCapUsd = 3_750) {
   return loaded.api.runtime.current;
 }
 
+test('detail quote ticks cannot roll back a newer price and cap to an older GMGN cache on any chain', async () => {
+  for (const chain of ['sol', 'eth', 'base', 'bsc', 'robinhood', 'xlayer']) {
+    const address = chain === 'sol' ? SOL_ADDRESS : ADDRESS_A;
+    const token = { chain, address, symbol: 'TEST', metadataVerified: true, metadataSource: 'GMGN_DETAIL' };
+    const live = () => ({ token, quote: { ...detailQuote(9000, loaded.clock.now, address), chain } });
+    const loaded = loadContent({
+      href: 'https://gmgn.ai/' + chain + '/token/' + address,
+      readCurrentToken: live,
+      readVerifiedCurrentTokenSnapshot: live
+    });
+    loaded.api.rememberNativePrice(chain, 100, loaded.clock.now);
+    const old = { ...detailQuote(3750, loaded.clock.now - 5000, address), chain };
+    loaded.api.runtime.persistentGmgnQuotes.set(chain + ':' + address, old);
+    await loaded.api.performQuoteTick();
+    assert.equal(loaded.api.runtime.current.quote.marketCapUsd, 9000, chain);
+    assert.equal(loaded.api.runtime.current.quote.priceUsd, .000009, chain);
+    assert.match(loaded.api.renderPanel(), /currentMc <strong>\$9000<\/strong>/, chain);
+  }
+});
+
+test('detail valuation, durable mark and sell preview agree after a verified tick', async () => {
+  let loaded;
+  const token = { chain: 'eth', address: ADDRESS_A, symbol: 'TICK', metadataVerified: true, metadataSource: 'GMGN_DETAIL' };
+  const snapshot = () => ({ token, quote: { ...detailQuote(9000, loaded.clock.now),
+    totalSupply: 1e9, supplySource: 'GMGN_EXACT' } });
+  loaded = loadContent({ readCurrentToken: snapshot, readVerifiedCurrentTokenSnapshot: snapshot });
+  const key = 'eth:' + ADDRESS_A;
+  const initial = RealState.createInitialState({ now: 1 });
+  initial.initialized = true;
+  const settings = RealState.normalizeSettings({ slippageBps: 0, platformFeeBps: 0,
+    chains: { eth: { networkFeeNative: 0 } } });
+  const quote = { ...detailQuote(3750, loaded.clock.now), totalSupply: 1e9, supplySource: 'GMGN_EXACT',
+    nativePriceUsd: 100, nativePriceObservedAt: loaded.clock.now };
+  const bought = RealEngine.executeBuy(initial, { token, quote, amountNative: .1 }, settings, loaded.clock.now);
+  loaded.api.runtime.state = bought.state;
+  loaded.api.runtime.settings.confirmationEnabled = true;
+  loaded.context.Tango.Store.updatePositionMetadata = async () => bought.state;
+  loaded.api.runtime.persistentGmgnQuotes.set(key, quote);
+  loaded.api.runtime.gmgnQuotes.set(key, quote);
+  loaded.clock.now += 5000;
+  loaded.api.rememberNativePrice('eth', 100, loaded.clock.now);
+  const before = JSON.stringify(bought.state);
+  await loaded.api.performQuoteTick();
+  assert.equal(loaded.calls.updatePositionQuotes[0]?.quote.marketCapUsd, 9000);
+  assert.equal(loaded.api.freshExecutableQuote(bought.position).priceUsd, .000009);
+  const mark = RealEngine.markPosition(bought.position, loaded.api.freshExecutableQuote(bought.position), 100);
+  assert.ok(Math.abs(mark.unrealizedPnlNative - .14) < 1e-12);
+  const displayed = Number(loaded.api.renderPanel().match(/totalProfit<\/span><strong[^>]*>([\d.]+)/)[1]);
+  assert.ok(Math.abs(displayed - .14) < 1e-12);
+  await loaded.api.sell(100);
+  assert.equal(loaded.api.runtime.modal.type, 'confirm');
+  assert.ok(JSON.stringify(loaded.api.runtime.modal.rows).includes('0.000009'));
+  assert.equal(loaded.calls.sell, 0);
+  assert.equal(JSON.stringify(bought.state), before);
+});
+
+test('a display-only newer detail mark cannot be persisted or replaced by an older quote tick', async () => {
+  let loaded;
+  loaded = loadContent({
+    readCurrentToken: () => ({
+      token: { chain: 'eth', address: ADDRESS_A, symbol: 'TEST', metadataVerified: false },
+      quote: detailQuote(9000, loaded.clock.now)
+    })
+  });
+  const context = seedHeldDetailPosition(loaded);
+  const key = 'eth:' + ADDRESS_A;
+  const old = { ...context.quote };
+  loaded.clock.now += 500;
+  loaded.context.Tango.Store.updatePositionMetadata = async () => loaded.api.runtime.state;
+  Object.assign(loaded.api.runtime.state.positions[key], { totalSupply: 1e9, supplySource: 'GMGN_EXACT' });
+  loaded.api.rememberNativePrice('eth', 100, loaded.clock.now);
+  loaded.api.runtime.persistentGmgnQuotes.set(key, old);
+  await loaded.api.performQuoteTick();
+  assert.equal(loaded.api.runtime.current.quote.marketCapUsd, 9000);
+  assert.equal(loaded.api.runtime.persistentGmgnQuotes.get(key), old);
+  assert.equal(loaded.api.runtime.state.positions[key].quantity, 1_000_000);
+  assert.equal(loaded.calls.updatePositionQuotes.length, 0);
+});
+
+test('detail cache identity and per-field ages are checked before replacing a current observation', () => {
+  const loaded = loadContent();
+  const current = seedHeldDetailPosition(loaded, 9000);
+  const now = loaded.clock.now;
+  const old = detailQuote(3750, now - 5000);
+  for (const incoming of [
+    { ...old, observedAt: now + 1, marketCapObservedAt: now + 1 },
+    { ...old, observedAt: now + 1, priceObservedAt: now + 1 },
+    { ...detailQuote(3750, now + 1), address: ADDRESS_B },
+    { ...detailQuote(3750, now + 1), chain: 'base' }
+  ]) {
+    loaded.api.runtime.persistentGmgnQuotes.set('eth:' + ADDRESS_A, incoming);
+    loaded.api.ensureTokenQuote(current);
+    assert.equal(current.quote.marketCapUsd, 9000);
+    assert.equal(current.quote.priceUsd, .000009);
+  }
+});
+
+test('verified cap-only header refresh cannot reuse an older price or its observation ID', () => {
+  const loaded = loadContent({ readVerifiedCurrentTokenSnapshot: () => ({
+    token: { chain: 'eth', address: ADDRESS_A, metadataVerified: true, metadataSource: 'GMGN_DETAIL' },
+    quote: { ...detailQuote(9000, loaded.clock.now), priceUsd: 0, priceSource: '', priceProvenance: '',
+      priceObservedAt: 0, marketCapObservationId: 'new', totalSupplyObservationId: 'new',
+      totalSupply: 1e9, totalSupplyObservedAt: loaded.clock.now, supplySource: 'GMGN_EXACT' }
+  }) });
+  const current = seedHeldDetailPosition(loaded);
+  const key = 'eth:' + ADDRESS_A;
+  Object.assign(loaded.api.runtime.state.positions[key], { totalSupply: 1e9, supplySource: 'GMGN_EXACT' });
+  loaded.api.rememberNativePrice('eth', 100, loaded.clock.now);
+  loaded.api.runtime.persistentGmgnQuotes.set(key, { ...current.quote, priceObservationId: 'old' });
+  loaded.clock.now += 500;
+  loaded.api.refreshDetailDisplayQuote();
+  const updated = loaded.api.runtime.current;
+  assert.equal(updated.quote.marketCapUsd, 9000);
+  assert.notEqual(updated.quote.priceUsd, .00000375);
+  const persisted = loaded.api.runtime.persistentGmgnQuotes.get(key);
+  assert.equal(persisted.marketCapObservationId, 'new');
+  assert.notEqual(persisted.priceObservationId, 'old');
+  assert.equal(loaded.api.resolvePaperTradeQuote(updated.token, updated.quote, {
+    position: loaded.api.runtime.state.positions[key]
+  }).priceUsd, .000009);
+  assert.equal(loaded.api.freshExecutableQuote(loaded.api.runtime.state.positions[key])?.priceUsd, .000009);
+});
+
+test('late detail reads and late native-rate responses cannot roll a fresh quote backward', async () => {
+  let loaded;
+  loaded = loadContent({
+    readCurrentToken: () => ({
+      token: { chain: 'eth', address: ADDRESS_A, symbol: 'TEST' },
+      quote: detailQuote(3750, loaded.clock.now - 100)
+    }),
+    sendMessage: async m => m.type === 'TANGO_GET_NATIVE_PRICE'
+      ? { price: 100, observedAt: loaded.clock.now - 100 } : null
+  });
+  loaded.api.runtime.current = {
+    token: { chain: 'eth', address: ADDRESS_A, symbol: 'TEST' },
+    quote: detailQuote(9000, loaded.clock.now)
+  };
+  loaded.api.rememberNativePrice('eth', 110, loaded.clock.now, false);
+  await loaded.api.performQuoteTick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(loaded.api.runtime.current.quote.marketCapUsd, 9000);
+  assert.equal(loaded.api.runtime.current.quote.nativePriceUsd, 110);
+});
+
+test('unheld detail does not report a stale snapshot as the current market cap', () => {
+  const loaded = loadContent();
+  loaded.api.runtime.current = {
+    token: { chain: 'eth', address: ADDRESS_A, symbol: 'TEST' },
+    quote: detailQuote(3750, loaded.clock.now - 16001)
+  };
+  assert.match(loaded.api.renderPanel(), /currentMc <strong>--<\/strong>/);
+});
+
+test('an expired trench placeholder on a no-chart detail still allows explicit provisional exits', async () => {
+  const loaded = loadContent();
+  const current = seedHeldDetailPosition(loaded);
+  loaded.clock.now += 60000;
+  current.quote = { marketCapUsd: 42100, source: 'GMGN_TRENCH', observedAt: loaded.clock.now - 60000 };
+  loaded.api.rememberNativePrice('eth', 3000, loaded.clock.now);
+  await loaded.api.sell(25);
+  assert.equal(loaded.calls.sell, 1);
+  assert.equal(loaded.calls.sellOrders[0].quote.valuationSource, 'POSITION_HISTORY');
+  assert.equal(loaded.calls.sellOrders[0].quote.priceUsd, .00000375);
+  assert.match(loaded.api.renderPanel(), /title="lastKnownPrice">currentMc <strong>\$3750<\/strong>/);
+});
+
 test('a delayed quote tick cannot restore the old token after same-chain navigation', async () => {
   const gate = deferred();
   const oldContext = quoteContext();
@@ -2308,7 +2487,7 @@ test('synthetic preset save drag and confirmation suppression cannot persist', a
   loaded.shadowSingles.set('[data-drag-handle]', handle);
   loaded.shadowSingles.set('.tango-panel', element);
   setPresetInputs(loaded);
-  loaded.api.runtime.modal = { type: 'confirm', title: 'Confirm', rows: [], allowSessionSuppress: true, action: async () => undefined };
+  loaded.api.runtime.modal = { type: 'confirm', title: 'Confirm', rows: [], allowSessionSuppress: true, action: async () => true };
   loaded.api.bindEvents();
 
   const synthetic = {
@@ -2346,7 +2525,7 @@ test('trusted click keyboard drag and confirmation suppression preserve existing
   loaded.shellLists.set('.tango-preset-editor', [editor]);
   loaded.shadowSingles.set('#tango-skip-session-confirm', checkbox);
   setPresetInputs(loaded);
-  loaded.api.runtime.modal = { type: 'confirm', title: 'Confirm', rows: [], allowSessionSuppress: true, action: async () => undefined };
+  loaded.api.runtime.modal = { type: 'confirm', title: 'Confirm', rows: [], allowSessionSuppress: true, action: async () => true };
   loaded.api.bindEvents();
 
   const trusted = {
@@ -2520,7 +2699,7 @@ test('trusted confirmation cannot suppress the session without trusted checkbox 
   loaded.shadowSingles.set('#tango-skip-session-confirm', checkbox);
   loaded.api.runtime.modal = {
     type: 'confirm', title: 'Confirm', rows: [], allowSessionSuppress: true,
-    action: async () => { modalActions += 1; }
+    action: async () => { modalActions += 1; return true; }
   };
   loaded.api.bindEvents();
 
@@ -3833,6 +4012,8 @@ test('content mutations promote changed card descendants into real GMGN live-slo
     MutationObserver: CapturingMutationObserver,
     timer(callback) { timers.push(callback); return timers.length; }
   });
+  // The real adapter below reads the host clock, not the content VM clock.
+  loaded.clock.now = Date.now();
   global.document = harness.document;
   global.location = { href: 'https://gmgn.ai/?chain=base', origin: 'https://gmgn.ai' };
   global.requestAnimationFrame = (callback) => callback();
@@ -3876,7 +4057,8 @@ test('content mutations promote changed card descendants into real GMGN live-slo
     assert.equal(harness.nativeControl.restored, 0);
     assert.deepEqual(JSON.parse(JSON.stringify(observerOptions)), {
       childList: true, subtree: true, attributes: true,
-      attributeFilter: ['href', 'class', 'style', 'data-testid', 'data-addr', 'data-address', 'data-token-address', 'data-symbol'], attributeOldValue: true,
+      attributeFilter: ['href', 'class', 'style', 'data-testid', 'data-addr', 'data-address', 'data-token-address', 'data-symbol',
+        'data-trenches-token-chain', 'data-trenches-token-address', 'data-trenches-token-page'], attributeOldValue: true,
       characterData: true
     });
   } finally {
@@ -5924,6 +6106,23 @@ test('an exact-chain GMGN network quote bootstraps every supported detail panel 
   }
 });
 
+test('FDV-only data cannot start a detail valuation or overwrite a verified current market cap', () => {
+  const loaded = loadContent({ href: `https://gmgn.ai/eth/token/${ADDRESS_A}` });
+  const send = () => loaded.api.dispatchPageMessage({
+    source: 'TANGO_GMGN_PAGE', type: 'TOKEN_QUOTES',
+    quotes: GMGNQuotes.extract({ address: ADDRESS_A, symbol: 'TEST', fdv: 7891000000 }, 'eth', loaded.clock.now)
+  });
+  loaded.api.runtime.current = null;
+  send();
+  assert.equal(loaded.api.runtime.current, null);
+  loaded.clock.now += 100;
+  seedHeldDetailPosition(loaded, 4670000000);
+  loaded.clock.now += 100;
+  send();
+  assert.equal(loaded.api.runtime.current.quote.marketCapUsd, 4670000000);
+  assert.match(loaded.api.renderPanel(), /currentMc <strong>\$4670000000<\/strong>/);
+});
+
 test('a GMGN network quote cannot bootstrap a detail context for another chain or a trench route', () => {
   for (const href of [`https://gmgn.ai/base/token/${ADDRESS_A}`, 'https://gmgn.ai/?chain=bsc']) {
     const loaded = loadContent({ href, requestAnimationFrame: (callback) => { callback(); return 1; } });
@@ -7872,6 +8071,44 @@ test('missing chart keeps factual held marks and displays unknown market cap hon
   assert.equal(loaded.calls.sell, 0);
 });
 
+test('a frozen header cannot roll a newer same-token network observation back across tick and sell commit', async () => {
+  for (const age of [5000, 16001]) {
+    const token = { chain: 'eth', address: ADDRESS_A, symbol: 'TEST', metadataVerified: true, metadataSource: 'GMGN_DETAIL' };
+    const header = () => ({ token, quote: detailQuote(3750, 1000000) });
+    const loaded = loadContent({ readCurrentToken: header, readVerifiedCurrentTokenSnapshot: header });
+    const key = 'eth:' + ADDRESS_A;
+    seedHeldDetailPosition(loaded);
+    loaded.context.Tango.Store.updatePositionMetadata = async () => loaded.api.runtime.state;
+    loaded.api.runtime.persistentGmgnQuotes.set(key, header().quote);
+    loaded.clock.now += age;
+    loaded.api.rememberNativePrice('eth', 100, loaded.clock.now);
+    loaded.api.dispatchPageMessage({ source: 'TANGO_GMGN_PAGE', type: 'TOKEN_QUOTES', quotes: [{
+      ...detailQuote(9000, loaded.clock.now - 100), source: 'GMGN_NETWORK',
+      priceSource: 'GMGN_NETWORK', marketCapSource: 'GMGN_NETWORK'
+    }] });
+    assert.equal(loaded.api.runtime.current.quote.marketCapUsd, 9000, 'network initial, age ' + age);
+    loaded.api.refreshDetailDisplayQuote();
+    await loaded.api.performQuoteTick();
+    assert.equal(loaded.api.runtime.current.quote.marketCapUsd, 9000, 'network retained, age ' + age);
+    assert.equal(loaded.api.runtime.persistentGmgnQuotes.get(key).marketCapUsd, 3750, 'never persist page messages');
+    await loaded.api.sell(25);
+    assert.equal(loaded.calls.sellOrders[0].quote.priceUsd, .000009, 'commit, age ' + age);
+  }
+});
+
+test('expired bound detail prices never auto-fill a new buy at the synthetic launch cap', async () => {
+  const token = { chain: 'eth', address: ADDRESS_A, symbol: 'TEST', metadataVerified: true, metadataSource: 'GMGN_DETAIL' };
+  const header = () => ({ token, quote: detailQuote(3750, 1000000) });
+  const loaded = loadContent({ readCurrentToken: header, readVerifiedCurrentTokenSnapshot: header });
+  loaded.api.runtime.current = header();
+  loaded.clock.now += 16001;
+  loaded.api.rememberNativePrice('eth', 100, loaded.clock.now);
+  loaded.api.runtime.settings.confirmationEnabled = false;
+  await loaded.api.buy(.1);
+  assert.equal(loaded.calls.buy, 0);
+  assert.equal(loaded.api.runtime.toast?.message, 'staleQuote');
+});
+
 test('network replay cannot replace a verified live header quote with a delayed pool price', () => {
   let loaded;
   loaded = loadContent({ readVerifiedCurrentTokenSnapshot: () => ({
@@ -7922,6 +8159,85 @@ test('header replacement protection also binds an adapter DOM quote without dupl
     observedAt: loaded.clock.now + 1, source: 'GMGN_NETWORK', priceProvenance: 'OBSERVED_PRICE'
   }] });
   assert.equal(loaded.api.runtime.current.quote.priceUsd, .00002835);
+});
+
+test('a frozen or older trench card cannot displace newer same-token network prices', () => {
+  const address = '12kQB4WCZj1Kr61maq4M1APGSa4ynrjTmYUWWPhppump';
+  const loaded = loadContent({ href: 'https://gmgn.ai/?chain=sol' });
+  const token = { chain: 'sol', address, symbol: 'TEST', launchpad: 'pump.fun', metadataVerified: true, metadataSource: 'GMGN_TRENCH' };
+  const card = { priceUsd: .0000421, marketCapUsd: 42100, totalSupply: 1e9,
+    supplySource: 'LAUNCHPAD_RULE', priceProvenance: 'MARKET_CAP_DERIVED',
+    valuationMode: 'MARKET_CAP', marketCapDivisor: 1e9, source: 'GMGN_TRENCH', observedAt: loaded.clock.now - 5000 };
+  for (const marketCapUsd of [30000, 0]) {
+    loaded.api.runtime.gmgnQuotes.set('sol:' + address, { chain: 'sol', address,
+      priceUsd: .00003, marketCapUsd, observedAt: loaded.clock.now - 100,
+      source: 'GMGN_NETWORK', priceProvenance: 'OBSERVED_PRICE' });
+    const resolved = loaded.api.resolvePaperTradeQuote(token, card);
+    assert.equal(resolved?.priceUsd, .00003);
+    assert.notEqual(resolved?.marketCapUsd, 42100);
+  }
+  const identity = { chain: 'sol', address, source: 'GMGN_NETWORK' };
+  const older = { ...identity, priceUsd: .0000421, marketCapUsd: 42100, observedAt: loaded.clock.now - 5500 };
+  const capRefresh = GMGNQuotes.mergeObservation(older, {
+    ...identity, marketCapUsd: 30000, observedAt: loaded.clock.now - 100
+  });
+  loaded.api.runtime.gmgnQuotes.set('sol:' + address, capRefresh);
+  const resolved = loaded.api.resolvePaperTradeQuote(token, card);
+  assert.equal(resolved?.priceUsd, .00003, 'fresh network MC cannot renew an older cached price');
+  assert.equal(resolved?.marketCapUsd, 30000);
+  loaded.api.runtime.gmgnQuotes.set('sol:' + address, GMGNQuotes.mergeObservation(older, {
+    ...identity, priceUsd: .00003, observedAt: loaded.clock.now - 100
+  }));
+  const priceOnly = loaded.api.resolvePaperTradeQuote(token, card);
+  assert.equal(priceOnly?.priceUsd, .00003);
+  assert.notEqual(priceOnly?.marketCapUsd, 42100, 'fresh price cannot renew an older network MC');
+  loaded.api.runtime.gmgnQuotes.set('sol:' + address, {
+    ...capRefresh, priceObservationId: 'same', marketCapObservationId: 'same',
+    totalSupply: 1e9, supplySource: 'GMGN_EXACT'
+  });
+  assert.equal(loaded.api.resolvePaperTradeQuote(token, card), null, 'same-batch contradictions remain blocked');
+  loaded.clock.now += 60000;
+  assert.equal(loaded.api.resolvePaperTradeQuote(token, card), null,
+    'a frozen $42.1K observation must not turn into a $3.2K fill');
+  assert.equal(loaded.api.resolvePaperTradeQuote(token, {
+    ...card, marketCapObservedAt: card.observedAt, observedAt: loaded.clock.now
+  }), null, 'a fresh wrapper cannot renew an expired card observation');
+});
+
+test('numeric but unrecognized MC cannot be filled at a synthetic launch price',async()=>{
+  const loaded=loadContent({href:'https://gmgn.ai/?chain=eth'});
+  const token={chain:'eth',address:ADDRESS_A,symbol:'TEST',metadataVerified:true,metadataSource:'GMGN_TRENCH'};
+  loaded.api.rememberNativePrice('eth',3000,loaded.clock.now);
+  const quote={source:'GMGN_TRENCH',marketCapUsd:0,priceUsd:0,observedAt:0};
+  assert.ok(loaded.api.resolvePaperTradeQuote(token,quote,{buy:true}), 'blank new-token path unchanged');
+  const invalid={...quote,invalidMarketCap:true};
+  assert.equal(loaded.api.resolvePaperTradeQuote(token,invalid,{buy:true}),null);
+  loaded.api.dispatchPageMessage({source:'TANGO_GMGN_PAGE',type:'TOKEN_QUOTES',quotes:[
+    {chain:'eth',address:ADDRESS_A,priceUsd:.00001,priceProvenance:'OBSERVED_PRICE',source:'GMGN_NETWORK',observedAt:loaded.clock.now}
+  ]});
+  assert.equal(loaded.api.resolvePaperTradeQuote(token,invalid,{buy:true}).priceUsd,.00001);
+});
+
+test('stale card requests a replay without auto-buying, then a fresh same-value quote revives the button', async () => {
+  const address = '12kQB4WCZj1Kr61maq4M1APGSa4ynrjTmYUWWPhppump';
+  const loaded = loadContent({ href: 'https://gmgn.ai/?chain=sol' });
+  loaded.api.runtime.settings.confirmationEnabled = false;
+  loaded.api.rememberNativePrice('sol', 100, loaded.clock.now);
+  const token = { chain: 'sol', address, symbol: 'TEST', launchpad: 'pump.fun', metadataVerified: true, metadataSource: 'GMGN_TRENCH' };
+  const context = { token, amountNative: .1, quote: { marketCapUsd: 42100, observedAt: loaded.clock.now - 60000, source: 'GMGN_TRENCH' } };
+  loaded.pageMessages.length = 0;
+  await loaded.api.handleQuickBuy(context);
+  assert.equal(loaded.calls.buy, 0);
+  assert.equal(loaded.api.runtime.toast.message, 'staleQuote');
+  assert.ok(loaded.pageMessages.some(m => m.type === 'REQUEST_QUOTES'));
+  loaded.api.dispatchPageMessage({ source: 'TANGO_GMGN_PAGE', type: 'TOKEN_QUOTES', quotes: [{
+    chain: 'sol', address, marketCapUsd: 42100, observedAt: loaded.clock.now, source: 'GMGN_NETWORK'
+  }] });
+  assert.equal(loaded.calls.buy, 0);
+  await loaded.api.handleQuickBuy(context);
+  assert.equal(loaded.calls.buy, 1);
+  assert.equal(loaded.calls.buyOrders[0].quote.priceUsd, .0000421);
+  assert.equal(loaded.calls.buyOrders[0].quote.marketCapObservedAt, loaded.clock.now);
 });
 
 test('fresh trench market cap does not mix with an older network token price during quick buys', async () => {
@@ -8197,6 +8513,59 @@ test('supply-only refresh must not rebase a held market-cap position using its o
     assert.doesNotThrow(() => RealState.normalizeState(calibrated, fees, { strict: true }));
   }
 });
+
+for (const [chain, address, launchpad] of [['bsc', ADDRESS_A, 'flap'], ['sol', SOL_ADDRESS, 'pump.fun']]) {
+  for (const exact of [false, true]) {
+    test('price halving never plots prior or initial caps as observed fills: ' + chain + ' exact=' + exact, async () => {
+      const loaded = loadContent({ href: 'https://gmgn.ai/' + chain + '/token/' + address });
+      const token = { chain, address, launchpad: exact ? '' : launchpad, symbol: 'SYNTHETIC_REPLAY',
+        metadataVerified: true, metadataSource: 'GMGN_DETAIL' };
+      const initial = RealState.createInitialState({ now: 1 });
+      initial.initialized = true;
+      const settings = RealState.normalizeSettings({ slippageBps: 0, platformFeeBps: 0,
+        chains: { [chain]: { networkFeeNative: 0 } } });
+      const values = { [global.Tango.STORAGE_KEY]: initial, [global.Tango.SETTINGS_KEY]: settings };
+      const coordinator = StateCoordinator.create({
+        readRaw: async keys => Object.fromEntries(keys.map(k => [k, structuredClone(values[k])])),
+        writeRaw: async next => Object.assign(values, structuredClone(next)), now: () => loaded.clock.now
+      });
+      loaded.api.rememberNativePrice(chain, 100, loaded.clock.now);
+      const observation = (priceUsd, marketCapUsd) => ({
+        chain, address, priceUsd, marketCapUsd, source: 'GMGN_DETAIL',
+        observedAt: loaded.clock.now, priceObservedAt: loaded.clock.now,
+        ...(exact ? { totalSupply: 1e9, supplySource: 'GMGN_EXACT' } : {})
+      });
+      const entry = loaded.api.resolvePaperTradeQuote(token, observation(.000076, exact ? 76000 : 0));
+      const buy = await coordinator.mutate(structuredClone({
+        type: 'EXECUTE_BUY', order: { token, quote: entry, amountNative: .1 }
+      }));
+      loaded.api.runtime.state = buy.state;
+      loaded.clock.now += 1000;
+      const exit = loaded.api.resolvePaperTradeQuote(token, observation(.000038, 0), { position: buy.position });
+      const sale = await coordinator.mutate(structuredClone({
+        type: 'EXECUTE_SELL', order: { token, quote: exit, percent: 100 }
+      }));
+      assert.equal(sale.trade.realizedPnlNative, -.05);
+      const state = RealState.normalizeState(JSON.parse(JSON.stringify(sale.state)), settings, { strict: true });
+      const before = structuredClone(state);
+      const replay = TradeReplay.model(state, chain, address);
+      assert.deepEqual(replay.trades.map(t => t.price), [.000076, .000038]);
+      assert.deepEqual(replay.trades.map(t => t.cap), exact ? [76000, 38000] : [null, null]);
+      assert.equal(replay.metric, exact ? 'marketCap' : 'price');
+      if (exact) assert.match(TradeReplay.html(replay, 'zh-CN'), /推算/);
+      assert.doesNotMatch(TradeReplay.html(replay, 'en'), /data-replay-warning/);
+      for (const position of [buy.position, null]) {
+        const payload = RealMarkers.buildPayload({
+          current: { token, quote: exit }, position, trades: state.trades, labels: { entry: 'BUY', exit: 'SELL' }
+        });
+        assert.deepEqual(payload.markers.map(m => m.marketCap), exact ? [76000, 38000] : [0, 0]);
+      }
+      assert.equal(state.trades[1].marketCapObservedAt, exact ? 1_000_000 : 0);
+      assert.equal(state.trades[0].marketCapSource, 'TANGO_POSITION_HISTORY');
+      assert.deepEqual(state, before);
+    });
+  }
+}
 
 test('fresh generic GMGN market caps survive fallback order transport on all six chains',async()=>{
  for(const chain of ['sol','bsc','eth','base','robinhood','xlayer']){
@@ -8560,6 +8929,249 @@ test('extension reload during resize cancels the gesture without attempting sett
  assert.equal(l.windowListeners.has('pointermove'),false);assert.equal(l.windowListeners.has('click'),false);assert.equal(l.calls.patches.length,0);
 });
 
+function embeddedCombinedContentTest(sendMessage) {
+  const loaded = loadContent({ href: 'https://gmgn.ai/bsc/token/' + ADDRESS_A, sendMessage });
+  loaded.context.Tango.GMGN._hasEmbeddedCombinedTrench = () => true;
+  loaded.api.runtime.current = {
+    token: { chain: 'bsc', address: ADDRESS_A, symbol: 'OWNER' },
+    quote: { ...detailQuote(12000, loaded.clock.now), chain: 'bsc' }
+  };
+  loaded.api.rememberNativePrice('bsc', 500, loaded.clock.now);
+  loaded.api.rememberNativePrice('xlayer', 50, loaded.clock.now);
+  const card = {
+    embeddedCombined: true, amountNative: .2, amountChain: 'xlayer', validate: () => true, actionId: 'test-embedded',
+    token: { chain: 'xlayer', address: ADDRESS_A, symbol: 'OTHER', metadataSource: 'GMGN_TRENCH', metadataVerified: true },
+    quote: { chain: 'xlayer', address: ADDRESS_A, marketCapUsd: 2000, priceUsd: 2, source: 'GMGN_NETWORK',
+      observedAt: loaded.clock.now }
+  };
+  return { loaded, card };
+}
+
+test('embedded frozen card refreshes only its bound chain and waits for a new click', async () => {
+  const pending = deferred();
+  const { loaded, card } = embeddedCombinedContentTest(message => {
+    if (message.type === 'TANGO_GET_TOKEN_QUOTE') return pending.promise;
+    if (message.type === 'TANGO_GET_NATIVE_PRICE') {
+      return Promise.resolve({ ok: true, price: 50, observedAt: loaded.clock.now });
+    }
+    return Promise.resolve({ ok: true });
+  });
+  const r = loaded.api.runtime;
+  const before = JSON.stringify({ current: r.current, state: r.state });
+  r.persistentNativePrices.delete('xlayer');
+  r.nativePrices.delete('xlayer');
+  const frozen = { ...card, quote: { ...card.quote, source: 'GMGN_TRENCH', observedAt: loaded.clock.now - 16_000 } };
+  await loaded.api.handleQuickBuy(frozen);
+  assert.equal(r.toast?.message, 'staleQuote');
+  assert.deepEqual(loaded.messages.filter(m => m.type === 'TANGO_GET_TOKEN_QUOTE')
+    .map(m => [m.chain, m.address]), [['xlayer', ADDRESS_A]]);
+  assert.deepEqual(loaded.messages.filter(m => m.type === 'TANGO_GET_NATIVE_PRICE').map(m => m.chain), ['xlayer']);
+  pending.resolve({ ok: true, quote: { ...card.quote, marketCapUsd: 2500, priceUsd: 2.5 } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(loaded.calls.buy, 0);
+  assert.equal(loaded.calls.sell, 0);
+  assert.ok(!r.modal);
+  assert.equal(r.gmgnQuotes.get('xlayer:' + ADDRESS_A)?.priceUsd, 2.5);
+  assert.equal(r.gmgnQuotes.has('bsc:' + ADDRESS_A), false);
+  assert.equal(r.persistentGmgnQuotes.size, 0);
+  assert.equal(loaded.api.freshNativePrice('xlayer'), 50);
+  assert.equal(loaded.api.freshNativePrice('bsc'), 500);
+  assert.equal(JSON.stringify({ current: r.current, state: r.state }), before);
+  await loaded.api.handleQuickBuy(frozen);
+  assert.equal(r.modal?.type, 'confirm');
+  assert.equal(loaded.calls.buy, 0);
+});
+
+test('embedded frozen card rejects stale bindings and foreign or unbound recovery responses', async () => {
+  for (const scenario of ['remount', 'throw', 'navigate', 'hidden', 'disabled', 'foreign', 'address', 'conflict', 'expired', 'dex']) {
+    const pending = deferred();
+    const { loaded, card } = embeddedCombinedContentTest(message => message.type === 'TANGO_GET_TOKEN_QUOTE'
+      ? pending.promise : Promise.resolve({ ok: true }));
+    const r = loaded.api.runtime;
+    let valid = true;
+    const original = JSON.stringify(r.current);
+    await loaded.api.handleQuickBuy({ ...card, validate: () => {
+      if (valid === null) throw new Error('card no longer mounted');
+      return valid;
+    },
+      quote: { ...card.quote, source: 'GMGN_TRENCH', observedAt: loaded.clock.now - 16_000 } });
+    assert.ok(loaded.messages.some(m => m.type === 'TANGO_GET_TOKEN_QUOTE'));
+    let quote = { ...card.quote };
+    if (scenario === 'remount') valid = false;
+    if (scenario === 'throw') valid = null;
+    if (scenario === 'navigate') loaded.context.location.href = 'https://gmgn.ai/bsc/token/' + ADDRESS_B;
+    if (scenario === 'hidden') loaded.context.Tango.GMGN._hasEmbeddedCombinedTrench = () => false;
+    if (scenario === 'disabled') r.settings.enabled = false;
+    if (scenario === 'foreign') quote.chain = 'bsc';
+    if (scenario === 'address') quote.address = ADDRESS_B;
+    if (scenario === 'conflict') quote.tokenAddress = ADDRESS_B;
+    if (scenario === 'expired') quote.observedAt -= 16_000;
+    if (scenario === 'dex') quote = { priceUsd: 3, source: 'DEXSCREENER', observedAt: loaded.clock.now };
+    pending.resolve({ ok: true, quote });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(r.gmgnQuotes.size, 0, scenario);
+    assert.equal(r.persistentGmgnQuotes.size, 0, scenario);
+    assert.equal(JSON.stringify(r.current), original, scenario);
+    assert.equal(loaded.calls.buy, 0, scenario);
+    assert.ok(!r.modal, scenario);
+  }
+});
+
+test('embedded recovery for the exact detail token keeps its private binding and ignores a detached result', async () => {
+  const pending = deferred();
+  const { loaded, card } = embeddedCombinedContentTest(message => message.type === 'TANGO_GET_TOKEN_QUOTE'
+    ? pending.promise : Promise.resolve({ ok: true }));
+  const r = loaded.api.runtime;
+  const original = JSON.stringify(r.current);
+  let live = true;
+  const quote = { ...card.quote, chain: 'bsc' };
+  await loaded.api.handleQuickBuy({ ...card, amountChain: 'bsc', validate: () => live,
+    token: { ...card.token, chain: 'bsc' }, quote });
+  assert.ok(loaded.messages.some(m => m.type === 'TANGO_GET_TOKEN_QUOTE'));
+  live = false;
+  pending.resolve({ ok: true, quote });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(r.gmgnQuotes.size, 0);
+  assert.equal(r.persistentGmgnQuotes.size, 0);
+  assert.equal(JSON.stringify(r.current), original);
+  assert.equal(loaded.calls.buy, 0);
+});
+
+test('embedded combined card buys, sells and marks use the card account even with an identical detail address', async () => {
+  const { loaded, card } = embeddedCombinedContentTest();
+  const r = loaded.api.runtime;
+  r.activeChainId = 'bsc';
+  r.state = RealState.createInitialState({ now: loaded.clock.now, initialBalances: { bsc: 10, xlayer: 10 } });
+  r.state.initialized = true;
+  r.settings = RealState.normalizeSettings({ fastMode: false, confirmationEnabled: true,
+    slippageBps: 0, platformFeeBps: 0, chains: { xlayer: { networkFeeNative: 0 }, bsc: { networkFeeNative: 0 } } });
+  loaded.context.Tango.Store.executeBuy = async order => RealEngine.executeBuy(r.state, order, r.settings, loaded.clock.now);
+  loaded.context.Tango.Store.executeSell = async order => RealEngine.executeSell(r.state, order, r.settings, loaded.clock.now);
+  const before = structuredClone(r.state.accounts.bsc);
+  const current = r.current;
+  await loaded.api.handleQuickBuy(card);
+  assert.equal(r.modal?.type, 'confirm');
+  assert.match(loaded.api.renderModal(), /0\.2 OKB/);
+  await r.modal.action();
+  const key = 'xlayer:' + ADDRESS_A;
+  assert.equal(r.state.positions[key].quantity, 5);
+  assert.equal(r.state.accounts.xlayer.cashBalanceNative, 9.8);
+  assert.deepEqual(r.state.accounts.bsc, before);
+  let badge;
+  loaded.context.Tango.GMGN.syncPositionBadges = (read, _roots, has) => {
+    assert.equal(has('xlayer', ADDRESS_A), true);
+    badge = read(card.token, () => ({ ...card.quote, priceUsd: 3, marketCapUsd: 3000 }));
+  };
+  loaded.api.syncTrenchPositionBadges();
+  assert.equal(badge?.text, 'Holding 0.3 OKB');
+  loaded.context.Tango.GMGN.readTrenchSnapshot = () => ({ token: { ...card.token }, quote: { ...card.quote } });
+  await loaded.api.handleQuickBuy({ ...card, side: 'SELL', sellPercent: 25 });
+  assert.match(loaded.api.renderModal(), /25%/);
+  assert.match(loaded.api.renderModal(), /XLAYER/i);
+  await r.modal.action();
+  assert.equal(r.state.positions[key].quantity, 3.75);
+  assert.equal(r.state.trades.length, 2);
+  assert.equal(r.current, current);
+  assert.deepEqual(r.state.accounts.bsc, before);
+  assert.equal(r.activeChainId, 'bsc');
+  assert.match(loaded.api.renderPanel(), /10 BNB/);
+  assert.doesNotMatch(loaded.api.renderPanel(), /OTHER|OKB/);
+  assert.equal(loaded.calls.readVerifiedCurrentTokenSnapshot, 0);
+});
+
+test('embedded combined trades require a live card, same-chain amount and valid binding at confirmation', async () => {
+  const { loaded, card } = embeddedCombinedContentTest();
+  const r = loaded.api.runtime;
+  for (const overrides of [
+    { embeddedCombined: false }, { amountChain: 'bsc' }, { validate: null }, { validate: () => false },
+    { quote: { ...card.quote, chain: 'bsc' } }, { quote: { ...card.quote, address: ADDRESS_B } },
+    { token: { ...card.token, tokenAddress: ADDRESS_B } }
+  ]) {
+    await loaded.api.handleQuickBuy({ ...card, ...overrides });
+    assert.ok(!r.modal);
+  }
+  assert.equal(loaded.api.resolvePaperTradeQuote(card.token, card.quote), null);
+  await loaded.api.buy(.2, card);
+  assert.ok(!r.modal);
+  let valid = true;
+  await loaded.api.handleQuickBuy({ ...card, validate: () => valid });
+  assert.equal(r.modal?.type, 'confirm');
+  valid = false;
+  await r.modal.action();
+  await loaded.api.handleQuickBuy(card);
+  assert.equal(r.modal?.type, 'confirm');
+  loaded.context.Tango.GMGN._hasEmbeddedCombinedTrench = () => false;
+  await r.modal.action();
+  await loaded.api.handleQuickBuy(card);
+  assert.equal(loaded.calls.buy, 0);
+  assert.ok(!r.modal);
+  loaded.context.Tango.GMGN._hasEmbeddedCombinedTrench = () => true;
+  loaded.context.location.href = 'https://gmgn.ai/?chain=bsc';
+  await loaded.api.handleQuickBuy(card);
+  assert.ok(!r.modal);
+});
+
+test('embedded mixed trench warms its own rates and keeps same-address network marks separate', async () => {
+  const { loaded, card } = embeddedCombinedContentTest();
+  const r = loaded.api.runtime;
+  r.persistentNativePrices.clear();
+  r.nativePrices.clear();
+  loaded.context.Tango.GMGN.discoverTokenCards = (_handler, _amount, _label, _roots, options) => {
+    options.onChain('xlayer');
+  };
+  loaded.api.syncQuickBuyButtons();
+  assert.ok(loaded.messages.some(m => m.type === 'TANGO_GET_NATIVE_PRICE' && m.chain === 'xlayer'));
+  loaded.api.dispatchPageMessage({ source: 'TANGO_GMGN_PAGE', type: 'TOKEN_QUOTES', quotes: [
+    card.quote, { ...card.quote, chain: 'eth' }
+  ] });
+  assert.equal(r.gmgnQuotes.get('xlayer:' + ADDRESS_A)?.priceUsd, 2);
+  assert.equal(r.gmgnQuotes.has('eth:' + ADDRESS_A), false, 'unseen foreign chain remains blocked');
+  assert.equal(r.current.quote.marketCapUsd, 12000);
+  assert.equal(r.current.token.symbol, 'OWNER');
+});
+
+test('embedded card sell cannot settle after binding or detail route changes, even on the same chain', async () => {
+  for (const chain of ['bsc', 'xlayer']) {
+    const { loaded, card } = embeddedCombinedContentTest();
+    const r = loaded.api.runtime;
+    let valid = true;
+    r.state.positions[chain + ':' + ADDRESS_B] = { chain, tokenAddress: ADDRESS_B, symbol: 'OTHER',
+      quantity: 5, costBasisNative: .2, lastPriceUsd: 2, lastNativePriceUsd: 50 };
+    const ctx = { ...card, token: { ...card.token, chain, address: ADDRESS_B }, amountChain: chain,
+      quote: { ...card.quote, chain, address: ADDRESS_B }, side: 'SELL', sellPercent: 50, validate: () => valid };
+    await loaded.api.handleQuickBuy(ctx);
+    assert.equal(r.modal?.type, 'confirm');
+    valid = false;
+    await r.modal.action();
+    assert.equal(loaded.calls.sell, 0);
+    valid = true;
+    await loaded.api.handleQuickBuy(ctx);
+    assert.equal(r.modal?.type, 'confirm');
+    loaded.context.location.href = 'https://gmgn.ai/bsc/token/' + ADDRESS_B;
+    await r.modal.action();
+    assert.equal(loaded.calls.sell, 0);
+  }
+});
+
+test('a real combined trench takes precedence over a retained referral query chain and invalidates single-page previews', async () => {
+  const loaded = loadContent({ href: 'https://gmgn.ai/r/referral?chain=bsc' });
+  let combined = false;
+  loaded.context.Tango.GMGN._isCombinedTrenchPage = () => combined;
+  const r = loaded.api.runtime;
+  r.activeChainId = 'bsc';
+  await loaded.api.handleQuickBuy(mixedBuyContext(loaded));
+  assert.equal(r.modal?.type, 'confirm');
+  const confirm = r.modal.action;
+  combined = true;
+  loaded.api.handleRouteChange();
+  assert.match(r.routeIdentity, /^combined:/);
+  assert.equal(r.modal, null);
+  await confirm();
+  assert.equal(loaded.calls.buy, 0);
+  r.lastSingleChainId = 'xlayer';
+  assert.match(loaded.api.renderBar({ positionCount: 0 }), /Viewing account · XLAYER/);
+});
+
 function combinedContentTest() {
   const loaded=loadContent({href:'https://gmgn.ai/'});
   loaded.context.Tango.GMGN._isCombinedTrenchPage=()=>!new URL(loaded.context.location.href).searchParams.has('chain');
@@ -8623,6 +9235,64 @@ test('combined native preset mode rejects a foreign input currency without conve
   await loaded.api.handleQuickBuy({...mixedBuyContext(loaded),amountChain:'sol'});
   assert.equal(loaded.calls.buy,0);
 });
+test('disabled, invalidated and foreign-origin messages cannot update current FX',()=>{
+  const loaded=loadContent();
+  const r=loaded.api.runtime;
+  const data={source:'TANGO_GMGN_PAGE',type:'NATIVE_PRICES',prices:[{symbol:'ETH',priceUsd:3020,observedAt:loaded.clock.now}]};
+  r.settings.enabled=false;
+  loaded.api.dispatchPageMessage(data);
+  assert.notEqual(loaded.api.freshNativePrice('eth'),3020);
+  r.settings.enabled=true;
+  loaded.api.dispatchWindowMessage({source:loaded.context.window,origin:'https://other.example',data});
+  assert.notEqual(loaded.api.freshNativePrice('eth'),3020);
+  r.extensionInvalidated=true;
+  loaded.api.dispatchPageMessage(data);
+  assert.notEqual(loaded.api.freshNativePrice('eth'),3020);
+  r.extensionInvalidated=false;
+  loaded.api.dispatchPageMessage(data);
+  assert.equal(loaded.api.freshNativePrice('eth'),3020);
+});
+
+test('account scope and current USD FX are explicit without changing amounts or order currency',()=>{
+  const loaded=combinedContentTest();
+  const r=loaded.api.runtime;
+  r.activeChainId='base';
+  r.calendarOpen=true;
+  r.settings.displayCurrency='USD';
+  loaded.api.rememberNativePrice('base',100,loaded.clock.now);
+  assert.match(loaded.api.renderBar({positionCount:0}),/Viewing account · BASE.*current FX/);
+  assert.match(loaded.api.renderPnlCalendar(),/Viewing account · BASE.*current FX/);
+  r.settings.displayCurrency='NATIVE';
+  assert.doesNotMatch(loaded.api.renderPnlCalendar(),/current FX/);
+});
+
+test('unsupported GMGN chain shows a transient notice without leaving an order control',()=>{
+  const loaded=loadContent({href:'https://gmgn.ai/?chain=ink'});
+  loaded.api.render();
+  assert.match(loaded.shell.innerHTML,/not supported/);
+  assert.doesNotMatch(loaded.shell.innerHTML,/data-action/);
+  loaded.api.runtime.settings.enabled=false;
+  loaded.api.render();
+  assert.equal(loaded.shell.innerHTML,'');
+});
+
+test('drawer loads only trusted HTTPS token icons and preserves stored metadata',()=>{
+  const loaded=loadContent();
+  const r=loaded.api.runtime;
+  r.drawerOpen=true;
+  const p=r.state.positions['eth:'+ADDRESS_A]={chain:'eth', tokenAddress:ADDRESS_A,
+    symbol:'TEST', name:'Test', quantity:1,costBasisNative:1,lastPriceUsd:100,lastNativePriceUsd:100,
+    openedAt:loaded.clock.now-100};
+  const markup=()=>loaded.api.renderDrawer({positionsValueNative:1});
+  for (const url of ['http://gmgn.ai/a','https://gmgn.ai.example.net/a','https://u@gmgn.ai/a','https://example.net/a','data:text/plain,abc']) {
+    p.logoUrl=url;
+    assert.doesNotMatch(markup(),/<img /);
+    assert.equal(p.logoUrl,url);
+  }
+  p.logoUrl='https://img.gmgn.ai/a';
+  assert.match(markup(),/<img [^>]*referrerpolicy="no-referrer"/);
+});
+
 test('combined account windows reuse the most recent single-chain account with a visible chain label',()=>{
   const loaded=combinedContentTest();
   loaded.api.runtime.activeChainId='base';
@@ -9002,13 +9672,58 @@ test('live DOM price without DOM market cap overrides an older GMGN_NETWORK mark
  assert.equal(loaded.api.runtime.toast.type,'success');
 });
 
+for (const side of ['buy', 'sell']) {
+  for (const scope of ['session', 'permanent']) {
+    test('failed ' + side + ' keeps next confirmation enabled for ' + scope + ' checkbox', async () => {
+      const loaded = loadContent();
+      seedHeldDetailPosition(loaded);
+      loaded.api.runtime.settings.confirmationEnabled = true;
+      loaded.api.rememberNativePrice('eth', 3000, loaded.clock.now);
+      const preview = () => side === 'buy' ? loaded.api.buy(1) : loaded.api.sell(25);
+      await preview();
+      assert.equal(loaded.api.runtime.modal?.type, 'confirm');
+      const confirm = eventElement({ dataset: { action: 'confirm-modal' } });
+      const checkbox = eventElement({ checked: true });
+      loaded.shellLists.set('[data-action]', [confirm]);
+      loaded.shadowSingles.set('#tango-skip-' + scope + '-confirm', checkbox);
+      loaded.api.bindEvents();
+      const trusted = { isTrusted: true, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} };
+      checkbox.emit('change', trusted);
+      const method = side === 'buy' ? 'executeBuy' : 'executeSell';
+      const execute = loaded.context.Tango.Store[method];
+      loaded.context.Tango.Store[method] = async () => {
+        throw new Error('invalidQuote');
+      };
+      await confirm.emit('click', trusted);
+      assert.equal(loaded.api.runtime.toast?.message, 'invalidQuote');
+      assert.equal(loaded.api.runtime.suppressConfirmForSession, false);
+      assert.equal(loaded.api.runtime.settings.confirmationEnabled, true);
+      assert.equal(loaded.messages.some(m => m.type === 'TANGO_SET_SESSION_CONFIRM'), false);
+      assert.equal(loaded.calls.patches.length, 0);
+      await preview();
+      assert.equal(loaded.api.runtime.modal?.type, 'confirm');
+      loaded.context.Tango.Store[method] = execute;
+      const nextConfirm = eventElement({ dataset: { action: 'confirm-modal' } });
+      const nextBox = eventElement({ checked: true });
+      loaded.shellLists.set('[data-action]', [nextConfirm]);
+      loaded.shadowSingles.set('#tango-skip-' + scope + '-confirm', nextBox);
+      loaded.api.bindEvents();
+      nextBox.emit('change', trusted);
+      await nextConfirm.emit('click', trusted);
+      assert.equal(loaded.api.runtime.toast?.type, 'success');
+      assert.equal(loaded.api.runtime.suppressConfirmForSession, scope === 'session');
+      assert.equal(loaded.api.runtime.settings.confirmationEnabled, scope !== 'permanent');
+    });
+  }
+}
+
 test('trusted permanent confirmation suppression relies on persisted setting and restores when re-enabled', async () => {
  const loaded=loadContent();
  const confirm=eventElement({dataset:{action:'confirm-modal'}});
  const checkbox=eventElement({checked:true});
  loaded.shellLists.set('[data-action]',[confirm]);
  loaded.shadowSingles.set('#tango-skip-permanent-confirm',checkbox);
- loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{loaded.api.runtime.modal=null;}};
+ loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{loaded.api.runtime.modal=null;return true;}};
  loaded.api.bindEvents();
  const trusted={isTrusted:true,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}};
  checkbox.emit('change',trusted);
@@ -9031,7 +9746,7 @@ test('failed permanent confirmation save (storageFull) keeps confirmation enable
  const checkbox=eventElement({checked:true});
  loaded.shellLists.set('[data-action]',[confirm]);
  loaded.shadowSingles.set('#tango-skip-permanent-confirm',checkbox);
- loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{loaded.api.runtime.modal=null;}};
+ loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{loaded.api.runtime.modal=null;return true;}};
  loaded.api.bindEvents();
  const trusted={isTrusted:true,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}};
  checkbox.emit('change',trusted);
@@ -9051,7 +9766,7 @@ test('untrusted change on permanent confirmation checkbox is rejected', async ()
  const checkbox=eventElement({checked:true});
  loaded.shellLists.set('[data-action]',[confirm]);
  loaded.shadowSingles.set('#tango-skip-permanent-confirm',checkbox);
- loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>{}};
+ loaded.api.runtime.modal={type:'confirm',title:'Confirm',rows:[],allowSessionSuppress:true,action:async()=>true};
  loaded.api.bindEvents();
  const untrusted={isTrusted:false,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}};
  const trusted={isTrusted:true,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}};
@@ -9061,6 +9776,73 @@ test('untrusted change on permanent confirmation checkbox is rejected', async ()
  await confirm.emit('click',trusted);
  assert.deepEqual(loaded.calls.patches,[]);
  assert.equal(loaded.api.runtime.settings.confirmationEnabled,true);
+});
+
+test('detail startup cap waits for a verified price before estimating FDV, including repeated network ticks', () => {
+  let snapshot = null;
+  const loaded = loadContent({
+    href: `https://gmgn.ai/eth/token/${ADDRESS_A}`,
+    readVerifiedCurrentTokenSnapshot: () => snapshot
+  });
+  const { api, clock } = loaded;
+  api.rememberNativePrice('eth', 3000, clock.now);
+  api.runtime.current = null;
+  const send = () => api.dispatchPageMessage({
+    source: 'TANGO_GMGN_PAGE', type: 'TOKEN_QUOTES',
+    quotes: GMGNQuotes.extract({
+      address: ADDRESS_A, symbol: 'TEST', price_usd: 3.44, total_supply: 1e9
+    }, 'eth', clock.now)
+  });
+  send();
+  assert.equal(api.runtime.current.quote.priceUsd, 3.44);
+  assert.match(api.renderPanel(), /currentMc <strong>--<\/strong>/);
+  assert.doesNotMatch(api.renderPanel(), /3440000000|impliedMarketCap/);
+  clock.now += 100;
+  snapshot = {
+    token: { chain: 'eth', address: ADDRESS_A, symbol: 'TEST', metadataVerified: true, metadataSource: 'GMGN_DETAIL' },
+    quote: { ...detailQuote(4710000000, clock.now), priceUsd: 4.716, totalSupply: 1e9, supplySource: 'GMGN_EXACT' }
+  };
+  assert.equal(api.refreshDetailDisplayQuote(), true);
+  assert.match(api.renderPanel(), /currentMc <strong>\$4710000000<\/strong>/);
+  clock.now += 1;
+  send();
+  assert.doesNotMatch(api.renderPanel(), /3440000000|impliedMarketCap/);
+  assert.match(api.renderPanel(), /currentMc <strong>\$4710000000<\/strong>/);
+  assert.equal(api.runtime.current.quote.marketCapUsd, 0, 'a prior display cap must not enter the later price tick');
+  clock.now += 16000;
+  send();
+  assert.match(api.renderPanel(), /currentMc <strong>--<\/strong>/);
+});
+
+test('explicit network market cap remains visible without waiting for the detail header', () => {
+  const { api, clock } = loadContent({ href: `https://gmgn.ai/eth/token/${ADDRESS_A}` });
+  api.rememberNativePrice('eth', 3000, clock.now);
+  api.runtime.current = null;
+  api.dispatchPageMessage({
+    source: 'TANGO_GMGN_PAGE', type: 'TOKEN_QUOTES',
+    quotes: GMGNQuotes.extract({
+      address: ADDRESS_A, symbol: 'TEST', price_usd: 3.44, market_cap_usd: 2e9
+    }, 'eth', clock.now)
+  });
+  assert.match(api.renderPanel(), /currentMc <strong>\$2000000000<\/strong>/);
+  assert.doesNotMatch(api.renderPanel(), /impliedMarketCap/);
+});
+
+test('a fresh detail price cannot renew an expired cap or exact supply for FDV display', () => {
+  const { api, clock } = loadContent({ href: `https://gmgn.ai/eth/token/${ADDRESS_A}` });
+  api.rememberNativePrice('eth', 3000, clock.now);
+  const quote = {
+    ...detailQuote(4710000000, clock.now), priceUsd: 4.716, marketCapObservedAt: clock.now - 16000,
+    totalSupply: 1e9, supplySource: 'GMGN_EXACT', totalSupplyObservedAt: clock.now
+  };
+  api.runtime.current = {
+    token: { chain: 'eth', address: ADDRESS_A, symbol: 'TEST', metadataVerified: true, metadataSource: 'GMGN_DETAIL' },
+    quote
+  };
+  assert.match(api.renderPanel(), /currentMc <strong>≈\$4716000000<\/strong>/);
+  quote.marketCapUsd = 0;
+  quote.totalSupplyObservedAt = clock.now - 16000;
+  assert.match(api.renderPanel(), /currentMc <strong>--<\/strong>/);
 });
 
 test('renderPanel displays real-time implied market cap when DOM quote has price without market cap', () => {
@@ -9079,7 +9861,8 @@ test('renderPanel displays real-time implied market cap when DOM quote has price
   quote:{chain:'bsc',address:bscAddress,priceUsd:.000076,marketCapUsd:0,totalSupply:0,source:'GMGN',priceSource:'GMGN',marketCapSource:'',observedAt:now,priceObservedAt:now,marketCapObservedAt:0,valuationMode:'PRICE',priceProvenance:'OBSERVED_PRICE'}
  };
  const panel=loaded.api.renderPanel();
- assert.match(panel,/currentMc <strong>\$76000<\/strong>/);
+ assert.match(panel,/currentMc <strong>≈\$76000<\/strong>/);
+ assert.match(panel,/title="impliedMarketCap"/);
 });
 
 test('renderPanel does not display launchpad fallback $3,200 as currentMc when market cap and exact supply are missing', () => {

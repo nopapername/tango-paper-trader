@@ -11,7 +11,7 @@
       const provenance = String(explicitProvenance || '').toUpperCase();
       const quoteSource = String(value?.quoteSource || '').trim().toUpperCase();
       const source = String(value?.source || '').trim().toUpperCase();
-      const fallbackSources = ['TANGO_FALLBACK', 'TANGO_FALLBACK_CARD_MARKET_CAP'];
+      const fallbackSources = ['TANGO_FALLBACK', 'TANGO_FALLBACK_CARD_MARKET_CAP', 'TANGO_POSITION_HISTORY'];
       const factualQuoteSource = quoteSource === 'DEXSCREENER'
         || quoteSource === 'GMGN' || quoteSource.startsWith('GMGN_');
       const independentlyFactualPrice = provenance === 'OBSERVED_PRICE' && factualQuoteSource;
@@ -29,7 +29,7 @@
     const CARD_MARKET_CAP_SOURCE = 'TANGO_FALLBACK_CARD_MARKET_CAP';
     const CARD_MARKET_CAP_VALUATION = 'CARD_MARKET_CAP_FALLBACK_SUPPLY';
     const CARD_MARKET_CAP_OBSERVATION_SOURCES = new Set([
-      'GMGN_TRENCH', 'GMGN_DETAIL', 'GMGN_NETWORK'
+      'GMGN', 'GMGN_TRENCH', 'GMGN_DETAIL', 'GMGN_NETWORK'
     ]);
     const upper = (value) => String(value || '').trim().toUpperCase();
     const positiveCoordinate = (value) => {
@@ -147,7 +147,7 @@
         if (!units) return 0;
         if (trade.side === 'BUY') {
           const addedCost = positiveCoordinate(trade.amountNative);
-          const marketCap = positiveCoordinate(trade.marketCapUsd);
+          const marketCap = positiveCoordinate(Tango.Supply.fillMarketCap(trade).cap);
           if (!addedCost || !verifiedCardMarketCap(trade, marketCap)) return 0;
           average = (cost * average + addedCost * marketCap) / (cost + addedCost);
           cost += addedCost;
@@ -179,7 +179,12 @@
     for (const trade of trades || []) {
       if (!belongsToCurrentToken(trade)) continue;
       matchingTradeSupply ||= knownExecutionSupply(trade);
-      const coordinates = usableCoordinates(trade);
+      const { cap, capEstimated } = Tango.Supply.fillMarketCap(trade);
+      const coordinates = {
+        marketCap: positiveCoordinate(cap),
+        price: usablePrice(trade, trade.observedPriceUsd),
+        capEstimated
+      };
       if (!(coordinates.marketCap > 0) && !(coordinates.price > 0)) continue;
       const candidate = { trade, ...coordinates };
       if (!firstBuy && trade.side === 'BUY') firstBuy = candidate;
@@ -208,13 +213,17 @@
       return 0;
     };
     const markers = [];
+    const entry = Tango.Supply.entryMarketCap(position);
     const positionEntry = usableCoordinates(position, {
-      marketCap: position?.averageEntryMarketCap,
+      marketCap: entry.cap,
       price: position?.averageEntryPriceUsd,
       provenance: position?.averageEntryPriceProvenance
     });
     const cardEntry = hasCardMarketCapSignature(position);
-    const entryMarketCap = cardEntry
+    const missingEntryCap = position?.entryMarketCapDisplayUsd === 0
+      || (position?.paperFallback && firstBuy && !firstBuy.marketCap
+        && firstBuy.trade.executedAt >= position.openedAt);
+    const entryMarketCap = missingEntryCap ? 0 : cardEntry
       ? verifiedCardEntryAverage()
       : positionEntry.marketCap || firstBuy?.marketCap || 0;
     const entryMarketCapOwner = positionEntry.marketCap > 0 ? position : firstBuy?.trade;
@@ -226,9 +235,11 @@
     if (entryMarketCap > 0 || entryPrice > 0) markers.push({
       id: `entry:${chain}:${address}`, side: 'BUY', marketCap: entryMarketCap,
       price: entryPrice,
+      ...(entryMarketCap && (positionEntry.marketCap ? entry.capEstimated : firstBuy?.capEstimated)
+        ? { capEstimated: true } : {}),
       label: labels.entry, closeLabel: labels.hide
     });
-    sellTrades.forEach(({ trade, marketCap, price: directPrice }) => {
+    sellTrades.forEach(({ trade, marketCap, price: directPrice, capEstimated }) => {
       const price = priceAtMarketCap(
         marketCap, directPrice, false,
         knownExecutionSupply(trade) || knownSupply
@@ -237,6 +248,7 @@
         markers.push({
           id: `sell:${chain}:${address}:${trade.id || `${trade.executedAt}:${trade.marketCapUsd}`}`,
           side: 'SELL', marketCap, price,
+          ...(capEstimated ? { capEstimated: true } : {}),
           label: labels.exit, closeLabel: labels.hide
         });
       }

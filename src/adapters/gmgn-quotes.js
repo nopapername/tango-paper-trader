@@ -4,7 +4,7 @@
   const EXPLICIT_PRICE_KEYS = ['price_usd', 'priceUsd', 'usd_price', 'usdPrice'];
   const GENERIC_PRICE_KEYS = ['price'];
   // A pool may expose generic quote-unit values beside explicit USD fields.
-  const MC_KEYS = ['market_cap_usd', 'marketCapUsd', 'market_cap', 'marketCap', 'mc', 'fdv'];
+  const MC_KEYS = ['market_cap_usd', 'marketCapUsd', 'market_cap', 'marketCap', 'mc'];
   const LIQUIDITY_KEYS = ['liquidity_usd', 'liquidityUsd', 'liquidity'];
   const EXPLICIT_SUPPLY_KEYS = ['total_supply', 'totalSupply'];
   const GENERIC_SUPPLY_KEYS = ['supply'];
@@ -366,9 +366,12 @@
         const rawPriceUsd = numberFrom(explicitPrice.value ?? genericPrice.value);
         const rawMarketCapUsd = numberFrom(marketCap.value);
         const rawTotalSupply = supply.ambiguous ? 0 : supply.value;
-        const hasTriple = rawPriceUsd > 0 && rawMarketCapUsd > 0 && rawTotalSupply > 0;
+        // FDV can corroborate price × supply when MC is absent, but must
+        // never become an observed cap or refresh its timestamp.
+        const comparisonValue = marketCap.key ? rawMarketCapUsd : numberFrom(value.fdv);
+        const hasTriple = rawPriceUsd > 0 && comparisonValue > 0 && rawTotalSupply > 0;
         const coherentTriple = hasTriple
-          && coherentValuationTriple(rawPriceUsd, rawMarketCapUsd, rawTotalSupply);
+          && coherentValuationTriple(rawPriceUsd, comparisonValue, rawTotalSupply);
         const contradictoryTriple = hasTriple && !coherentTriple;
         const priceUsd = contradictoryTriple ? 0
           : explicitPrice.key ? rawPriceUsd

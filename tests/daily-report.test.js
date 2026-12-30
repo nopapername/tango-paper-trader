@@ -2,6 +2,12 @@ const test=require('node:test'),assert=require('node:assert/strict');
 global.Tango={};require('../src/core/chains.js');require('../src/shared/i18n.js');require('../src/shared/format.js');
 const Report=require('../src/shared/daily-report.js');
 const date='2026-10-15',time=new Date(2026,9,15,12).getTime();
+test('daily USD report distinguishes execution FX from the current calendar exchange rate',()=>{
+  const report=Report.summarize(state(),'sol',date);
+  assert.match(Report.html(report,'USD','zh-CN'),/成交时汇率/);
+  assert.match(Report.html(report,'USD','en'),/execution FX/);
+  assert.doesNotMatch(Report.html(report,'NATIVE','en'),/execution FX/);
+});
 const trade=(pnl,usd,extra={})=>({chain:'sol',side:'SELL',executedAt:time,realizedPnlNative:pnl,realizedPnlUsd:usd,...extra});
 const state=()=>({trades:[trade(2,200),trade(-.5,-50),trade(0,0),trade(99,999,{chain:'bsc'}),trade(10,100,{side:'BUY'}),trade(7,700,{executedAt:new Date(2026,9,14,12).getTime()})],dailyRealizedByChain:{sol:{[date]:{native:1.5,usdAtExecution:150}}}});
 test('daily report uses authoritative net and isolates local date, chain and realized sells',()=>{const s=state(),before=JSON.stringify(s),r=Report.summarize(s,'sol',date);assert.equal(r.netNative,1.5);assert.equal(r.netUsd,150);assert.equal(r.profitNative,2);assert.equal(r.lossNative,-.5);assert.equal(r.wins,1);assert.equal(r.losses,1);assert.equal(r.sells,3);assert.equal(r.detailsIncomplete,false);assert.equal(JSON.stringify(s),before);});

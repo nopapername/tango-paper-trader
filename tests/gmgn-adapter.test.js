@@ -1304,6 +1304,16 @@ test('extracts trench market cap and symbol from card text', () => {
   assert.equal(GMGN._cardMarketCap('市值\n$80K'), 80_000);
 });
 
+test('localized GMGN dollar caps scale Chinese units without accepting partial or unknown suffixes', () => {
+  for (const [input, value] of [['$4.21万', 42100], ['US$ 1.8 亿', 180000000], ['$2.3萬', 23000],
+    ['$0.44億', 44000000], ['$2.55万亿', 2550000000000], ['$1.23e-2', 0.0123],
+    ['$4.21千元', 0], ['$3.75X', 0], ['$2.1KM', 0], ['$7.11 BNB', 0], ['$4.21万BNB', 0]]) {
+    assert.equal(GMGN._cardMarketCap('MC\n' + input), value, input);
+  }
+  assert.equal(GMGN.parseMoney('10亿'), 1e9);
+  assert.equal(GMGN.parseMoney('$4.21万'), 42100);
+});
+
 test('extracts symbol and name from a trench title without opening token detail', () => {
   const text = '4RY...pump\nCogito 我认为 ITS LITERALLY FINE\n20s\nMC\n$4.2K\n模拟盘\n0.5 SOL';
   assert.deepEqual(GMGN._tokenIdentityFromText(text), { symbol: 'Cogito', name: '我认为 ITS LITERALLY FINE' });
@@ -1839,7 +1849,7 @@ test('trench column amount takes priority over the replaced native button amount
 });
 
 test('explicit invalid column amounts never fall back to a stale button or cached amount', () => {
-  for (const input of ['0', '-1', '.', 'abc', '1abc', 'Infinity']) {
+  for (const input of ['0', '-1', '.', 'abc', '1abc', 'Infinity', ',', '1,,2']) {
     assert.equal(GMGN._selectQuickBuyAmount(input, '1 BNB', '1', 0.1), 0, input);
   }
   assert.equal(GMGN._selectQuickBuyAmount('', '0.5 BNB', '2', 0.1), 0.5, 'blank GMGN inputs retain their native preset semantics');
@@ -1870,6 +1880,68 @@ test('zero amount immediately rejects an old callback, disables its label, and r
     await harness.slot.__tangoQuickBuyBinding.action.invoke();
     assert.equal(orders.length, 1);
     assert.equal(orders[0].amountNative, 1);
+  });
+});
+
+test('a virtualized TokenItemView update scans its slots without sweeping its entire column', () => {
+  const h = quickBuyHarness({ chain: 'base', address: EVM_ADDRESS });
+  const bodySelector = '[data-sentry-component="PumpSubXBody"]';
+  let sweeps = 0;
+  const body = {
+    querySelectorAll(selector) {
+      if (selector === '.BuyButton-continer') sweeps++;
+      return [h.slot];
+    }
+  };
+  const view = {
+    closest: selector => selector === bodySelector ? body : null,
+    querySelectorAll: selector => selector === '.BuyButton-continer' ? [h.slot] : []
+  };
+  withQuickBuyGlobals(h, {}, () => {
+    assert.equal(GMGN.discoverTokenCards(() => {}, 0.1, 'PAPER', [view]), 1);
+    assert.equal(sweeps, 0);
+  });
+});
+
+test('invalid quick-buy amounts stay revoked and stable across 80 health probes, then rebind once', async () => {
+  const h = quickBuyHarness({ chain: 'base', address: EVM_ADDRESS });
+  const guard = guardHarness();
+  const orders = [];
+  await withQuickBuyGlobals(h, { guard }, async () => {
+    const sync = () => GMGN.discoverTokenCards(order => orders.push(order));
+    h.setColumnAmount('0');
+    sync();
+    const first = h.replacement;
+    const action = first.dataset.tangoActionId;
+    const registrations = guard.registrations.length;
+    for (let i = 0; i < 80; i++) {
+      assert.equal(GMGN.quickBuyNeedsReconcile(), false);
+      sync();
+      assert.equal(h.replacement, first);
+      assert.equal(h.replacement.dataset.tangoActionId, action);
+      assert.equal(h.replacement.disabled, true);
+      assert.equal(guard.registrations.length, registrations);
+    }
+    await h.invokePaperAction();
+    assert.equal(orders.length, 0);
+    h.setColumnAmount('0.8');
+    assert.equal(GMGN.quickBuyNeedsReconcile(), true);
+    sync();
+    await h.invokePaperAction();
+    assert.deepEqual(orders.map(o => o.amountNative), [0.8]);
+  });
+});
+
+test('paper preview on single chains revalidates the amount on final confirmation', async () => {
+  const h = quickBuyHarness({ chain: 'base', address: EVM_ADDRESS });
+  await withQuickBuyGlobals(h, {}, async () => {
+    let order;
+    h.setColumnAmount('0.42');
+    GMGN.discoverTokenCards(context => { order = context; });
+    await h.invokePaperAction();
+    assert.equal(order.validate?.(), true);
+    h.setColumnAmount('0');
+    assert.equal(order.validate(), false);
   });
 });
 
@@ -1999,13 +2071,14 @@ test('switching a secondary control from buy to sell or changing its percentage 
   });
 });
 
-test('a secondary sell follows its uniquely paired primary button size', async () => {
+for (const component of ['BuyButtons', 'TradeButtonsView']) test('a secondary sell follows its uniquely paired primary button size in '+component, async () => {
   const primary = quickBuyHarness({ chain: 'bsc', address: EVM_ADDRESS });
   const secondary = quickBuyHarness({ chain: 'bsc', address: EVM_ADDRESS });
   const group = { querySelectorAll: selector => selector === '.BuyButton-continer' ? [primary.slot, secondary.slot] : [] };
   for (const harness of [primary, secondary]) {
     const closest = harness.slot.closest.bind(harness.slot);
-    harness.slot.closest = selector => selector === '[data-sentry-component="BuyButtons"]' ? group : closest(selector);
+    harness.slot.closest = selector => selector === '[data-sentry-component="'+component+'"]' ? group
+      : selector === '[data-sentry-component="BuyButtons"]' ? null : closest(selector);
   }
   const matches = secondary.slot.matches.bind(secondary.slot);
   secondary.slot.matches = selector => selector === '[data-sentry-component="SellButton"]' || matches(selector);
@@ -5064,6 +5137,46 @@ test('no-chart detail requires a complete unambiguous canonical USD valuation wi
   } finally { global.document = original.document; global.location = original.location; }
 });
 
+test('unchanged detail nodes retain original field times through polling, liquidity changes and synchronous re-reads', async () => {
+  const original = { document: global.document, location: global.location, now: Date.now };
+  const detail = detailDocument({
+    chain: 'base', address: EVM_ADDRESS, priceUsd: 3.75e-6,
+    marketCapUsd: 3750, liquidityUsd: 500, totalSupply: '1000000000'
+  });
+  global.document = detail.document;
+  global.location = { href: 'https://gmgn.ai/base/token/' + EVM_ADDRESS, origin: 'https://gmgn.ai' };
+  GMGN._clearChartTrust();
+  let now = 1000000;
+  Date.now = () => now;
+  try {
+    markDetailChartReady(detail, 'base', EVM_ADDRESS);
+    const current = await GMGN.readCurrentToken();
+    now += 16001;
+    detail.setQuote({ liquidityUsd: 600 });
+    for (const snapshot of [GMGN.readVerifiedCurrentTokenSnapshot(current.token), await GMGN.readCurrentToken()]) {
+      assert.equal(snapshot.quote.observedAt, 1000000);
+      assert.equal(snapshot.quote.priceObservedAt, 1000000);
+      assert.equal(snapshot.quote.marketCapObservedAt, 1000000);
+      assert.equal(snapshot.quote.liquidityObservedAt, now);
+    }
+    detail.setQuote({ priceUsd: 9e-6, marketCapUsd: 9000 });
+    const updated = GMGN.readVerifiedCurrentTokenSnapshot(current.token).quote;
+    assert.equal(updated.priceObservedAt, now);
+    assert.equal(updated.marketCapObservedAt, now);
+    assert.equal(updated.totalSupplyObservedAt, now);
+    now += 500;
+    detail.setQuote({ priceUsd: 9.001e-6 });
+    const priceOnly = GMGN.readVerifiedCurrentTokenSnapshot(current.token).quote;
+    assert.equal(priceOnly.priceObservedAt, now);
+    assert.equal(priceOnly.marketCapObservedAt, updated.marketCapObservedAt);
+  } finally {
+    Date.now = original.now;
+    GMGN._clearChartTrust();
+    global.document = original.document;
+    global.location = original.location;
+  }
+});
+
 test('verified detail snapshot synchronously reads a newer quote from the same bound DOM nodes', async () => {
   const original = { document: global.document, location: global.location };
   const detail = detailDocument({
@@ -6617,6 +6730,31 @@ test('X Layer explorer route rejects wrong address chain and incomplete paths', 
   assert.equal(GMGN.readVerifiedCurrentTokenSnapshot({chain:'xlayer',address:EVM_ADDRESS},{allowMarketCapOnly:true}),null,tokenHref);
  }} finally {GMGN._clearChartTrust();global.document=original.document;global.location=original.location;}
 });
+test('re-reading a frozen card does not renew its market cap timestamp but a price move does', async () => {
+  const harness = quickBuyHarness({ chain: 'sol', address: PUMP_ADDRESS, marketCap: '$42.1K' });
+  const clock = { now: 1000000 };
+  const orders = [];
+  await withQuickBuyGlobals(harness, { clock, guard: guardHarness({ registerResult: true }) }, async () => {
+    GMGN.discoverTokenCards((intent) => orders.push(intent), 1, 'PAPER', [harness.card]);
+    assert.equal(GMGN.readTrenchSnapshot('sol', PUMP_ADDRESS).quote.marketCapUsd, 42100);
+    clock.now += 60000;
+    await harness.invokePaperAction();
+    assert.equal(orders[0].quote.observedAt, 1000000);
+    harness.card.innerText = harness.card.innerText.replace('$42.1K', '$45K');
+    clock.now += 50;
+    await harness.invokePaperAction();
+    assert.equal(orders[1].quote.marketCapUsd, 45000);
+    assert.equal(orders[1].quote.observedAt, clock.now);
+    clock.now += 1000;
+    harness.exposeCardHref('https://pump.fun/coin/' + SOL_ADDRESS);
+    harness.card.innerText = harness.card.innerText.replace(PUMP_ADDRESS, SOL_ADDRESS);
+    GMGN.discoverTokenCards((intent) => orders.push(intent), 1, 'PAPER', [harness.card]);
+    const recycled = GMGN.readTrenchSnapshot('sol', SOL_ADDRESS);
+    assert.equal(recycled.quote.marketCapUsd, 45000);
+    assert.equal(recycled.quote.observedAt, clock.now, 'a recycled card belongs to another token');
+  });
+});
+
 function combinedCardHarness(chain = 'bsc', amountChain = 'sol') {
   const address = chain === 'sol' ? SOL_ADDRESS : EVM_ADDRESS;
   const h = quickBuyHarness({chain,address});
@@ -6723,6 +6861,456 @@ test('post-buy detail preference reads only the explicit selected GMGN setting',
   assert.equal(GMGN.readAfterBuyDetailMode(row), null, 'unrelated open settings cannot be confused');
 });
 
+
+// Minimal Dec 2026 GMGN structure. Load the real isolated-world guard and
+// adapter in a fresh offline document. Only the paper order sink is replaced.
+test('responsive trench columns bind by their own toolbar on single, mixed and embedded pages', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tango-responsive-trench-'));
+  try {
+    const files = ['core/chains', 'core/supply', 'content/native-quick-buy-guard', 'adapters/gmgn'];
+    const modules = files.map(f => fs.readFileSync(path.join(__dirname, '../src', f + '.js'), 'utf8'));
+    const filename = path.join(root, 'columns.html');
+    const pages = ['NewCreations', 'Completing', 'Completed'];
+    const columns = pages.map((page, i) => `
+      <section data-sentry-component="PumpSubXBody">
+        <header data-testid="trenches-toolbar">${['新', '满', '开'][i]}
+          <div data-sentry-component="BuyAmountInput"><input value="${['1', '0', ''][i]}"></div>
+        </header>
+        <div data-testid="trenches${page}"><div data-sentry-component="VariableHeightRecyclerListInner">
+          <div><div><div data-sentry-component="TokenItemView" data-sentry-source-file="token-item-view.tsx"><span>
+            <div data-testid="trench-token-card" data-trenches-token-page="${page}" class="group/a"
+                 data-trenches-token-chain="bsc" data-trenches-token-address="${EVM_ADDRESS}" href="/bsc/token/${EVM_ADDRESS}">
+              ${EVM_ADDRESS}<br><span data-sentry-component="TooltipCopy">TEST</span><span>Test coin</span>
+              <span data-icon="MC">$4.21万</span>
+              <div data-sentry-component="TradeButtonsView">
+                <div class="BuyButton-continer !h-[24px]" data-testid="quickbuy">0.5</div>
+                <div class="BuyButton-continer !h-[24px]" data-testid="quickbuy">0.1</div>
+              </div>
+            </div>
+          </span></div></div></div>
+        </div></div>
+      </section>`).join('');
+    fs.writeFileSync(filename, `<!doctype html><meta charset="utf-8"><title>PENDING</title>
+      <div data-sentry-component="TrenchPage"><main>新创建${columns}</main></div>
+      <script>
+      (async () => {
+        const app = { Element, document, addEventListener: window.addEventListener.bind(window),
+          location: new URL('https://gmgn.ai/?chain=bsc'), Tango: {} };
+        ${modules.map(s => `Function('globalThis',${JSON.stringify(s)})(app);`).join('\n')}
+        const api = app.Tango.GMGN;
+        const bodies = [...document.querySelectorAll('section')];
+        const slots = [...document.querySelectorAll('.BuyButton-continer')];
+        const cards = [...document.querySelectorAll('.group\\\\/a')];
+        const inputs = [...document.querySelectorAll('input')];
+        const orders = [];
+        let nativeClicks = 0;
+        document.addEventListener('click', () => nativeClicks++);
+        let finish;
+        const sync = (roots, extra = {}) => api.discoverTokenCards(o => {
+          orders.push(o);
+          return new Promise(resolve => { finish = resolve; });
+        }, .1, 'PAPER', roots,
+          { readChainPresets: id => id === 'xlayer' ? [.03, .04] : [.17, .27], ...extra });
+        const bind = i => slots[i].__tangoQuickBuyBinding;
+        const visible = () => slots.map(s => s.querySelector('.tango-list-quick-buy')?.dataset.tangoPaperState);
+        const check = (ok, msg) => { if (!ok) throw Error(msg + ' ' + JSON.stringify(visible())); };
+        sync();
+        check(visible().join() === 'ready,ready,ready,invalid-amount,ready,ready', 'narrow single chain');
+        check(bind(3).replacement.disabled && !api.quickBuyNeedsReconcile(), 'zero disabled without probe churn');
+        check(bind(1).amountNative === 1 && bind(2).amountNative === .5 && bind(5).amountNative === .1, 'local toolbar or blank fallback');
+        check(bind(1).validate(), 'valid click');
+        const main = document.querySelector('main');
+        const query = main.querySelector.bind(main);
+        let modeReads = 0, scopeReads = 0;
+        main.querySelector = selector => {
+          if (selector.includes('FullMixBuySetting')) modeReads++;
+          return query(selector);
+        };
+        const firstBodyQuery = bodies[0].querySelectorAll.bind(bodies[0]);
+        bodies[0].querySelectorAll = selector => {
+          if (selector.includes('trenches-toolbar')) scopeReads++;
+          return firstBodyQuery(selector);
+        };
+        sync();
+        // The five live controls must each independently validate with Guard.
+        // Additional display-only lookups are shared in a synchronous pass.
+        check(modeReads <= 6 && scopeReads <= 3, 'bounded discovery ' + modeReads + '/' + scopeReads);
+        modeReads = scopeReads = 0;
+        const display = () => ({text: 'Holding 0.12 BNB'});
+        api.syncPositionBadges(display);
+        check(modeReads === 1 && scopeReads === 1, 'one layout read per main and column for badges');
+        const oldBadge = cards[0].querySelector('.tango-trench-position-badge');
+        check(Boolean(oldBadge), 'initial badge');
+        modeReads = scopeReads = 0;
+        api.syncPositionBadges(() => null, [cards[1]]);
+        check(modeReads <= 1 && scopeReads === 0 && oldBadge.isConnected
+          && !cards[1].querySelector('.tango-trench-position-badge'), 'incremental badge update stays local');
+        api.clearPositionBadges();
+        modeReads = scopeReads = 0;
+        api.syncPositionBadges(display, undefined, () => false);
+        check(modeReads === 0 && scopeReads === 0, 'unheld cards skip column and page scans');
+        delete main.querySelector;
+        delete bodies[0].querySelectorAll;
+        const firstId = bind(1).actionId, blockedId = bind(3).actionId;
+        const placing = bind(1).action.invoke();
+        slots[1].className = slots[3].className = 'BuyButton-continer !h-[44px]';
+        check(api.quickBuyNeedsReconcile(), 'React removed sizing classes');
+        sync();
+        check(bind(1).state === 'in-flight' && bind(1).actionId === firstId
+          && bind(3).replacement.disabled && bind(3).actionId === blockedId, 'resize preserves active and disabled actions');
+        for (const i of [1, 3]) check(slots[i].classList.contains('tango-native-buy-overridden')
+          && slots[i].classList.contains('tango-quick-buy-action-host')
+          && slots[i].dataset.tangoQuickBuySize === 'ultra', 'restore sizing, host and native guard');
+        finish();
+        await placing;
+        check(bind(1).state === 'ready' && bind(1).validate(), 'settled after resizing');
+        check(orders[0]?.quote.marketCapUsd === 42100, 'Chinese field');
+        bind(1).replacement.click();
+        check(nativeClicks === 0 && orders.length === 1, 'untrusted click is blocked');
+        const mc = cards[0].querySelector('[data-icon="MC"]');
+        for (const value of ['$4.21千元', '$4.21万BNB', '--']) {
+          mc.textContent = value;
+          const trial = bind(1).action.invoke();
+          check(Boolean(orders.at(-1).quote.invalidMarketCap) === (value !== '--'), 'unrecognized numeric MC vs missing');
+          finish(); await trial;
+        }
+        orders.length = 1;
+        mc.textContent = '$4.21万';
+        inputs[1].value = '.77';
+        sync([inputs[1]]);
+        check(bind(3)?.validate() && bind(3).amountNative === .77, 'rebinding after zero');
+        const savedBinding = bind(3);
+        slots[3].firstChild.textContent = '买入';
+        inputs[1].value = '';
+        check(!savedBinding.validate(), 'clearing the direct primary input revokes the previous amount immediately');
+        sync([inputs[1]]);
+        check(bind(3)?.validate() && bind(3).amountNative === .1 && bind(2).amountNative === .5, 'blank uses local default, not stale primary');
+        inputs[1].value = '.77';
+        sync([inputs[1]]);
+        const prior = bind(1);
+        const oldHeader = bodies[0].querySelector('header');
+        const duplicate = oldHeader.cloneNode(true);
+        bodies[0].append(duplicate);
+        check(!prior.validate(), 'ambiguous toolbar cannot borrow a neighbour amount');
+        sync();
+        check(bind(1).replacement.disabled && !api.quickBuyNeedsReconcile(), 'ambiguous toolbar disabled');
+        duplicate.remove();
+        sync();
+        check(bind(1)?.validate(), 'toolbar recovered');
+        inputs[0].remove();
+        sync();
+        check(bind(1).replacement.disabled, 'missing primary input cannot be treated as blank');
+        oldHeader.firstElementChild.append(inputs[0]);
+        sync();
+        const extraList = document.createElement('div');
+        extraList.dataset.testid = 'trenchesCompleted';
+        bodies[0].append(extraList);
+        sync();
+        check(bind(1).replacement.disabled, 'two lists sharing a toolbar must wait for reconciliation');
+        extraList.remove();
+        sync();
+        const shifted = bind(1);
+        const item = cards[0].closest('[data-sentry-component="TokenItemView"]');
+        inputs[1].value = '1';
+        cards[0].dataset.trenchesTokenPage = 'Completing';
+        bodies[1].querySelector('[data-sentry-component="VariableHeightRecyclerListInner"]').append(item);
+        check(!shifted.validate(), 'same amount, different column must invalidate old action');
+        sync();
+        check(bind(1).validate() && shifted.actionId !== bind(1).actionId, 'new column has fresh action');
+        cards[0].dataset.trenchesTokenPage = 'Completed';
+        sync();
+        check(bind(1).replacement.disabled, 'declared page must match list');
+        cards[0].dataset.trenchesTokenPage = 'Completing';
+        sync();
+        cards[0].dataset.trenchesTokenAddress = '${EVM_ADDRESS_2}';
+        check(!bind(1).validate(), 'address conflict');
+        sync();
+        check(!bind(1)?.validate(), 'address conflict after reconciliation');
+        cards[0].dataset.trenchesTokenAddress = '${EVM_ADDRESS}';
+        cards[0].dataset.trenchesTokenChain = 'xlayer';
+        cards[0].setAttribute('href', '/xlayer/token/${EVM_ADDRESS}');
+        sync();
+        check(!bind(1), 'other chain on single page');
+        app.location = new URL('https://gmgn.ai/');
+        const mixedAmounts = bodies.map(b => {
+          const mixedAmount = document.createElement('div');
+          mixedAmount.dataset.sentryComponent = 'MixBuyAmount';
+          b.querySelector('header').append(mixedAmount);
+          return mixedAmount;
+        });
+        sync();
+        check(bind(0)?.amountNative === .04 && bind(1)?.amountNative === .03 && bind(2)?.amountNative === .27 && bind(3)?.amountNative === .17, 'card presets');
+        const combined = bind(1).action.invoke();
+        finish();
+        await combined;
+        check(orders.at(-1).token.chain === 'xlayer' && orders.at(-1).amountChain === 'xlayer', 'card routing');
+        api.clearQuickBuy(false);
+        mixedAmounts.forEach(m => m.remove());
+        app.location = new URL('https://gmgn.ai/bsc/token/${EVM_ADDRESS_2}');
+        bodies.forEach(el => { el.querySelector('header').dataset.testid = 'trenches-float-toolbar';
+          el.querySelector('header div').dataset.testid = 'trenches-float-inputs'; });
+        sync();
+        check(api._hasQuickBuyList() && !api._isTrenchPage() && api._isTokenDetailPage(), 'embedded list');
+        check(bind(3)?.validate(), 'embedded amount');
+        const embedded = bind(3).action.invoke();
+        finish();
+        await embedded;
+        check(orders.length === 3 && orders[2].token.address === '${EVM_ADDRESS}', 'embedded target distinct from detail');
+        const ghost = cards[2].cloneNode(true);
+        ghost.querySelector('[data-sentry-component="TradeButtonsView"]').innerHTML =
+          '<div class="BuyButton-continer"><button data-testid="quickbuy">0.5 BNB</button></div>';
+        document.querySelector('main').append(ghost);
+        sync();
+        check(!ghost.querySelector('.tango-list-quick-buy'), 'outside detail trench excluded');
+        const newItem = item.cloneNode(true);
+        const newCard = newItem.querySelector('[data-testid="trench-token-card"]');
+        newCard.dataset.trenchesTokenChain = 'bsc';
+        newCard.removeAttribute('href');
+        newCard.querySelector('[data-sentry-component="TradeButtonsView"]').innerHTML =
+          '<div data-testid="quickbuy" class="BuyButton-continer !h-[24px]">0.1</div>';
+        bodies[1].querySelector('[data-sentry-component="VariableHeightRecyclerListInner"]').append(newItem);
+        const newSlot = newCard.querySelector('.BuyButton-continer');
+        const current = () => newSlot.__tangoQuickBuyBinding;
+        sync([newItem], { addedRoots: [newItem] });
+        check(current()?.birth && !current().replacement.title.includes('accepted'), 'new single-slot card can await address');
+        const id = current().actionId;
+        newSlot.className = 'BuyButton-continer !h-[32px]';
+        sync([newSlot]);
+        check(current().actionId === id && current().validate()
+          && newSlot.classList.contains('tango-native-buy-overridden')
+          && newSlot.classList.contains('tango-quick-buy-action-host'), 'pending survives React redraw');
+        check(current().action.invoke().status === 'RECORDED', 'trusted pending intent');
+        inputs[1].value = '0';
+        sync([inputs[1]]);
+        check(current().replacement.disabled, 'pending cancelled on zero');
+        inputs[1].value = '1';
+        newCard.setAttribute('href', '/bsc/token/${EVM_ADDRESS}');
+        sync();
+        await Promise.resolve();
+        check(current().validate() && current().state === 'ready' && orders.length === 3, 'no deferred trade after zero');
+        const secondary = slots[2];
+        secondary.firstChild.replaceWith(document.createElement('span'));
+        secondary.firstChild.textContent = '0.88 BNB';
+        check(!bind(2).validate(), 'native span change immediately invalidates old independent preset');
+        sync([secondary]);
+        check(bind(2).validate() && bind(2).amountNative === .88, 'read nested native preset exactly once');
+        secondary.firstChild.textContent = '0';
+        sync([secondary]);
+        check(bind(2).replacement.disabled && bind(3).amountNative === 1, 'secondary zero independent of primary');
+        secondary.firstChild.textContent = '0.5';
+        sync([secondary]);
+        check(bind(2).validate() && bind(2).amountNative === .5, 'recovered secondary');
+        inputs[1].value = '';
+        check(!bind(3).validate(), 'primary cleared before trade');
+        sync([inputs[1]]);
+        check(bind(3).amountNative === .1 && bind(3).validate(), 'empty uses the current native amount');
+        check(!api.quickBuyNeedsReconcile(), 'stable after cycles');
+        const oldBindings = [bind(2), bind(3)];
+        cards[1].setAttribute('href', '/bsc/token/${EVM_ADDRESS_2}');
+        cards[1].dataset.trenchesTokenAddress = '${EVM_ADDRESS_2}';
+        sync([cards[1]]);
+        check(oldBindings.every(old => !old.validate())
+          && [bind(2), bind(3)].every(binding => binding.validate() && binding.address === '${EVM_ADDRESS_2}'),
+          'both slots must be immediately ready after an atomic token replacement');
+        document.title = 'PASS';
+      })().catch(e => { document.title = String(e.stack); });
+      </script>`);
+    const result = spawnSync(localChromeExecutable(), [
+      '--headless', '--disable-background-networking', '--disable-component-update', '--disable-extensions',
+      '--host-resolver-rules=MAP * 0.0.0.0, EXCLUDE localhost', '--no-first-run', '--disable-gpu', '--no-sandbox',
+      '--virtual-time-budget=1000', '--dump-dom', `--user-data-dir=${path.join(root, 'profile')}`, pathToFileURL(filename).href
+    ], { encoding: 'utf8', timeout: 60_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.match(/<title>([\s\S]*?)<\/title>/)?.[1], 'PASS');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('mixed float trenches and a persisted route selection isolate each paper order from the host chain', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tango-float-mixed-'));
+  try {
+    const files = ['core/chains', 'core/supply', 'content/native-quick-buy-guard', 'adapters/gmgn'];
+    const modules = files.map(f => fs.readFileSync(path.join(__dirname, '../src', f + '.js'), 'utf8'));
+    const filename = path.join(root, 'mixed.html');
+    const cards = ['bsc', 'xlayer', 'ink'].map(chain => `
+      <div data-testid="trench-token-card" class="group/a" data-trenches-token-page="Completed"
+           data-trenches-token-chain="${chain}" data-trenches-token-address="${EVM_ADDRESS}" href="/${chain}/token/${EVM_ADDRESS}">
+        ${EVM_ADDRESS}<br><span data-sentry-component="TooltipCopy">COIN</span><span>Token</span>
+        <span data-icon="MC">$12.34K</span>
+        <div data-sentry-component="TradeButtonsView">
+          <div class="BuyButton-continer !h-[24px]" data-testid="quickbuy">0.5</div>
+          <div class="BuyButton-continer !h-[24px]" data-testid="quickbuy">0.1</div>
+        </div>
+      </div>`).join('');
+    fs.writeFileSync(filename, `<!doctype html><meta charset="utf-8"><title>PENDING</title>
+      <div data-sentry-component="TrenchPage"><main>
+        <button data-testid="chain-multi-select-trigger">&#xe000;<br>2<br>&#xe001;</button>
+        <section data-sentry-component="PumpSubXBody">
+          <header data-testid="trenches-float-toolbar">
+            <div data-testid="trenches-float-inputs"><div data-sentry-component="FullMixBuySellConfig">
+              <div data-sentry-component="MixBuyAmount"><input value="500"></div>
+            </div></div>
+          </header>
+          <div data-testid="trenchesCompleted">${cards}</div>
+        </section>
+      </main></div>
+      <main id="other"></main>
+      <script>(async () => {
+        const app = { Element, document, addEventListener: window.addEventListener.bind(window),
+          location: new URL('https://gmgn.ai/bsc/token/${EVM_ADDRESS_2}'), Tango: {} };
+        ${modules.map(s => `Function('globalThis',${JSON.stringify(s)})(app);`).join('\n')}
+        const api = app.Tango.GMGN;
+        const main = document.querySelector('main'), other = document.querySelector('#other');
+        const trigger = main.querySelector('button'), toolbar = main.querySelector('header');
+        const cards = [...main.querySelectorAll('[data-testid="trench-token-card"]')];
+        const slots = [...main.querySelectorAll('.BuyButton-continer')];
+        const bind = i => slots[i].__tangoQuickBuyBinding;
+        const warmed = new Set(), orders = [];
+        const sync = () => api.discoverTokenCards(o => orders.push(o), .1, 'PAPER', undefined,
+          { readChainPresets: c => c === 'xlayer' ? [.03, .04] : [.17, .27], onChain: c => warmed.add(c) });
+        const check = (ok, msg) => { if (!ok) throw Error(msg); };
+        sync();
+        check(bind(0)?.amountNative === .27 && bind(1)?.amountNative === .17
+          && bind(2)?.amountNative === .04 && bind(3)?.amountNative === .03 && !bind(4), 'dual per-chain presets');
+        check(api._hasEmbeddedCombinedTrench() && api._isCombinedTrenchCard(cards[1])
+          && !api._isCombinedTrenchPage() && !api._isTrenchPage() && api._isTokenDetailPage(), 'detail route remains single');
+        check(warmed.size === 2 && warmed.has('bsc') && warmed.has('xlayer'), 'warm only supported chains');
+        for (const i of [1, 3]) await bind(i).action.invoke();
+        check(orders.length === 2 && orders.every(o => o.embeddedCombined && o.actionId && o.validate()
+          && o.amountChain === o.token.chain && o.token.address === '${EVM_ADDRESS}'), 'identical EVM addresses on two chains');
+        const stale = bind(3);
+        app.location = new URL('https://gmgn.ai/eth/token/${EVM_ADDRESS_2}');
+        check(!orders[1].validate() && !stale.validate(), 'same visible slot but different host route');
+        sync();
+        check(bind(3).actionId !== stale.actionId && bind(3).validate(), 'fresh route uses a new verified binding');
+        const sell = document.createElement('span');
+        sell.dataset.testid = 'quicksell';
+        sell.textContent = '25%';
+        slots[3].append(sell);
+        sync();
+        await bind(3).action.invoke();
+        check(orders[2].side === 'SELL' && orders[2].sellPercent === 25 && orders[2].embeddedCombined
+          && orders[2].amountChain === 'xlayer' && orders[2].validate(), 'sell uses target chain');
+        cards[1].dataset.trenchesTokenAddress = '${EVM_ADDRESS_2}';
+        check(!orders[2].validate(), 'address drift blocks commit');
+        cards[1].dataset.trenchesTokenAddress = '${EVM_ADDRESS}';
+        other.append(trigger);
+        sync();
+        check(!bind(3) && !api._hasEmbeddedCombinedTrench(), 'unrelated chain picker cannot authorize float');
+        main.prepend(trigger);
+        trigger.textContent = '1';
+        sync();
+        check(!bind(3), 'only one selected');
+        trigger.textContent = '2';
+        const mix = main.querySelector('[data-sentry-component="FullMixBuySellConfig"]');
+        other.append(mix);
+        sync();
+        check(!bind(3), 'mix setting must belong to the toolbar');
+        toolbar.firstElementChild.append(mix);
+        sell.remove();
+        sync();
+        check(bind(3)?.validate(), 'mixed float recovered');
+        trigger.remove();
+        toolbar.dataset.testid = 'trenches-toolbar';
+        toolbar.innerHTML = '<div data-sentry-component="FullMixBuySetting"></div>';
+        app.location = new URL('https://gmgn.ai/r/example?chain=bsc');
+        const bar = document.createElement('div');
+        bar.dataset.sentryComponent = 'ChainMultiSelectBar';
+        for (const c of ['bsc', 'xlayer']) {
+          const button = document.createElement('button');
+          button.dataset.testid = 'chain-multi-select-bar-option-' + c;
+          button.dataset.selected = 'true';
+          button.setAttribute('aria-pressed', 'true');
+          bar.append(button);
+        }
+        other.append(bar);
+        sync();
+        check(!api._isCombinedTrenchPage() && !bind(3), 'different main cannot authorize a persisted mixed page');
+        main.prepend(bar);
+        sync();
+        check(!bind(3), 'stale single-chain toolbar cannot publish a mixed-mode amount');
+        toolbar.firstElementChild.append(mix);
+        sync();
+        check(api._isCombinedTrenchPage() && api._isCombinedTrenchCard(cards[1])
+          && !api._hasEmbeddedCombinedTrench() && bind(3)?.validate(), 'referral route with persistent chain selection');
+        await bind(3).action.invoke();
+        check(orders[3].amountChain === 'xlayer' && !orders[3].embeddedCombined, 'regular mixed context');
+        app.location = new URL('https://gmgn.ai/');
+        toolbar.firstElementChild.append(mix);
+        sync();
+        check(bind(3)?.validate() && !orders[3].validate(), 'root mode revalidates route');
+        await bind(3).action.invoke();
+        bar.lastElementChild.dataset.testid = 'chain-multi-select-bar-option-ink';
+        check(!orders[4].validate(), 'removed chain no longer valid even when URL lacks a chain');
+        sync();
+        check(!bind(3) && !bind(5) && bind(1)?.validate(), 'only selected supported chains');
+        app.location = new URL('https://gmgn.ai/r/example?chain=bsc');
+        bar.lastElementChild.dataset.selected = 'false';
+        check(!api._isCombinedTrenchPage(), 'selection must be confirmed by both attributes');
+        sync();
+        check(!bind(1), 'mixed toolbar remains blocked during return to single mode');
+        bar.lastElementChild.dataset.selected = 'true';
+        app.location = new URL('https://gmgn.ai/r/example?chain=ink');
+        sync();
+        check(!api._isCombinedTrenchPage() && !bind(1), 'unsupported route must remain blocked');
+        // GMGN keeps the mixed settings shell even after deselection. An
+        // unrelated wallet-tracking feed also has a real mixed amount input.
+        bar.firstElementChild.remove();
+        const wallet = document.createElement('div');
+        wallet.dataset.sentryComponent = 'WalletTrack';
+        wallet.innerHTML = '<div data-sentry-component="TrackingHeader"><div data-sentry-component="FullMixBuySellConfig">'
+          + '<div data-sentry-component="MixBuyAmount"><div data-sentry-component="BuyAmountInput">'
+          + '<input value="999"></div></div></div></div>';
+        main.append(wallet);
+        toolbar.innerHTML = '<div data-sentry-component="PumpToolbar"><div data-sentry-component="FullMixBuySellConfig">'
+          + '<div data-sentry-component="BuyAmountInput"><input placeholder="0" value=""></div></div></div>';
+        main.prepend(Object.assign(document.createElement('div'), { className: 'mix-shell' }));
+        main.firstElementChild.dataset.sentryComponent = 'FullMixBuySetting';
+        for (const chain of ['xlayer', 'sol', 'bsc', 'eth', 'base', 'robinhood']) {
+          const address = chain === 'sol' ? '${SOL_ADDRESS}' : '${EVM_ADDRESS}';
+          cards[1].setAttribute('href', '/' + chain + '/token/' + address);
+          cards[1].dataset.trenchesTokenChain = chain;
+          cards[1].dataset.trenchesTokenAddress = address;
+          app.location = new URL('https://gmgn.ai/?chain=' + chain);
+          bar.lastElementChild.dataset.testid = 'chain-multi-select-bar-option-' + chain;
+          toolbar.querySelector('input').value = '';
+          sync();
+          check(!api._isCombinedTrenchPage() && !api._isCombinedTrenchCard(cards[1])
+            && bind(3)?.validate() && bind(3).amountNative === .1 && bind(2)?.amountNative === .5,
+            'single-chain fallback after deselection: ' + chain);
+          toolbar.querySelector('input').value = '0';
+          sync();
+          check(bind(3)?.replacement.disabled && bind(2)?.validate(), 'single zero: ' + chain);
+          toolbar.querySelector('input').value = '0.23';
+          sync();
+          check(bind(3)?.validate() && bind(3).amountNative === .23, 'single local amount: ' + chain);
+          bar.lastElementChild.dataset.testid = 'chain-multi-select-bar-option-ink';
+          check(!bind(3).validate(), 'single selected-chain drift blocked: ' + chain);
+          bar.lastElementChild.dataset.testid = 'chain-multi-select-bar-option-' + chain;
+          toolbar.dataset.testid = 'trenches-float-toolbar';
+          app.location = new URL('https://gmgn.ai/' + chain + '/token/' + address);
+          sync();
+          check(!api._hasEmbeddedCombinedTrench() && bind(3)?.validate()
+            && bind(3).amountNative === .23, 'single embedded toolbar: ' + chain);
+          toolbar.dataset.testid = 'trenches-toolbar';
+        }
+        app.location = new URL('https://gmgn.ai/');
+        sync();
+        check(!api._isCombinedTrenchPage() && !bind(3), 'wallet-only mixed selector excluded on unresolved route');
+        document.title = 'PASS';
+      })().catch(e => { document.title = String(e.stack); });</script>`);
+    const result = spawnSync(localChromeExecutable(), [
+      '--headless', '--disable-background-networking', '--disable-component-update', '--disable-extensions',
+      '--host-resolver-rules=MAP * 0.0.0.0, EXCLUDE localhost', '--no-first-run', '--disable-gpu', '--no-sandbox',
+      '--virtual-time-budget=1000', '--dump-dom', `--user-data-dir=${path.join(root, 'profile')}`, pathToFileURL(filename).href
+    ], { encoding: 'utf8', timeout: 60_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.match(/<title>([\s\S]*?)<\/title>/)?.[1], 'PASS');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('captured detail sidebar DOM publishes paper buttons and reads all three after-buy settings',()=>{
  const tempRoot=fs.mkdtempSync(path.join(os.tmpdir(),'tango-embedded-dom-'));

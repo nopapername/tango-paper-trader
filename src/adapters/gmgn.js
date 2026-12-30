@@ -19,6 +19,19 @@
   let quickBuySlotIdentitySequence = 0;
   const TOKEN_ITEM_ROOT_SELECTOR =
     '[data-sentry-element="SimulateLinkByConfig"][data-sentry-source-file="TokenItem.tsx"]';
+  const TOKEN_VIEW_SELECTOR =
+    '[data-sentry-component="TokenItemView"][data-sentry-source-file="token-item-view.tsx"]';
+  const TRENCH_BODY = '[data-sentry-component="PumpSubXBody"]';
+  const TRENCH_CARD = '[data-testid="trench-token-card"]';
+  const TRENCH_PAGES = ['NewCreations', 'Completing', 'Completed'];
+  const TRENCH_LIST = TRENCH_PAGES.map(page => `[data-testid="trenches${page}"]`).join(',');
+  const TRENCH_TOOLBAR = '[data-testid="trenches-toolbar"],[data-testid="trenches-float-toolbar"]';
+  const TRENCH_INPUT = '[data-sentry-component="BuyAmountInput"] input';
+  const DETAIL_TRENCH = '[data-sentry-component="TrenchPage"] ' + TRENCH_BODY;
+  const FLOAT_TOOLBAR = '[data-testid="trenches-float-toolbar"]';
+  const MIX_SETTING = '[data-sentry-component="FullMixBuySetting"]';
+  const MIX_AMOUNT = '[data-sentry-component="MixBuyAmount"]';
+  const SELECTED_CHAIN = '[data-testid^="chain-multi-select-bar-option-"][aria-pressed="true"][data-selected="true"]';
   const FAST_QUICK_BUY_SLOT_LIMIT = 24;
   let chartTrustByFrame = new WeakMap();
   const CHART_FRAME_SELECTOR = 'iframe[title="Financial Chart"], iframe[title="TradingView"], [data-sentry-component="TradingView"] iframe';
@@ -30,10 +43,12 @@
     return quickBuyCardGenerations.get(card);
   }
 
-  function advanceCardGeneration(card) {
+  function invalidateCardGeneration({ card, generation: previous }) {
+    // A recycled two-slot card invalidates one shared generation. Its second
+    // old slot must not invalidate the fresh action just installed on the first.
+    if (!card || cardGeneration(card) !== previous) return;
     const generation = ++quickBuyGenerationSequence;
-    if (card) quickBuyCardGenerations.set(card, generation);
-    return generation;
+    quickBuyCardGenerations.set(card, generation);
   }
 
   function nextBindingNonce(generation) {
@@ -162,6 +177,14 @@
 
   function parseMoney(text) {
     if (text == null) return 0;
+    const localized = String(text).trim().match(/([万萬][亿億]|[万萬亿億])$/);
+    if (localized) {
+      const raw = String(text).trim().slice(0, -localized[1].length).trim();
+      if (!/^(?:(?:US)?\$\s*)?[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?$/i.test(raw)) return 0;
+      const multiplier = localized[1].length === 2 ? 1e12 : /[万萬]/.test(localized[1]) ? 1e4 : 1e8;
+      const result = parseMoney(raw) * multiplier;
+      return Number.isFinite(result) ? Number(result.toPrecision(15)) : 0;
+    }
     const subscript = parseSubscriptPrice(text);
     if (subscript) return subscript;
     const cleaned = String(text).replaceAll(',', '').replace(/[^0-9eE.+\-KMBTkmbt]/g, '');
@@ -178,7 +201,9 @@
   }
 
   function parseUsdMoney(text) {
-    const match = String(text || '').match(/(?:US)?\$[ \t]{0,3}(0\.0[\u2080-\u2089]\d+|[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?\s*[KMBT]?)/i);
+    // Consume the entire unit. Reading only the numeric prefix of e.g. 万 or
+    // an unknown denomination can misprice a paper trade by orders of magnitude.
+    const match = String(text || '').match(/(?:US)?\$[ \t]{0,3}(0\.0[\u2080-\u2089]\d+|[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?(?:[ \t]*(?:[万萬][亿億]|[KMBT万萬亿億]))?)(?:[ \t]+USD)?(?![\p{L}\p{N}.,]|[ \t]+[\p{L}])/iu);
     return match ? parseMoney(match[1]) : 0;
   }
 
@@ -686,6 +711,32 @@
     return { priceUsd, totalSupply };
   }
 
+  // Re-reading a still header (including a 3s tick or a network replay)
+  // does not constitute a price event. Keep independent times so a liquidity
+  // update or a temporary gap in the DOM cannot revive a frozen price.
+  const detailObservations = new WeakMap();
+  function detailObservationTimes(scope, chain, address, priceUsd, marketCapUsd, liquidityUsd, exactSupply) {
+    const key = chartRouteKey(chain, address);
+    const previous = detailObservations.get(scope);
+    const record = previous?.key === key ? previous : { key };
+    const now = Date.now();
+    function field(name, value) {
+      if (!(value > 0)) return 0;
+      if (record[name]?.value !== value) record[name] = { value, at: now };
+      return record[name].at;
+    }
+    const priceObservedAt = field('price', priceUsd);
+    const marketCapObservedAt = field('marketCap', marketCapUsd);
+    const liquidityObservedAt = field('liquidity', liquidityUsd);
+    const valueAt = Math.max(priceObservedAt, marketCapObservedAt);
+    // A new valuation reads the declared supply alongside it, even when
+    // that static supply has not changed. Supply alone cannot renew a price.
+    const totalSupplyObservedAt = exactSupply > 0 ? Math.max(valueAt, field('supply', exactSupply)) : 0;
+    detailObservations.set(scope, record);
+    return { priceObservedAt, marketCapObservedAt, liquidityObservedAt, totalSupplyObservedAt,
+      observedAt: valueAt || Math.max(liquidityObservedAt, totalSupplyObservedAt) };
+  }
+
   function detailQuote(detail, chain, address) {
     const quoteScope = detail?.quoteScope || detail?.bindingScope || detail?.scope;
     if (!quoteScope) return null;
@@ -714,11 +765,10 @@
       ? 0 : marketCapCandidate;
     const launchpad = detailLaunchpad(quoteScope, address, chain);
     const launchMode = launchModeFromScope(quoteScope, launchpad);
-    const observedAt = priceUsd > 0 || marketCapUsd > 0 || liquidityUsd > 0 || exactSupply > 0
-      ? Date.now() : 0;
+    const times = detailObservationTimes(quoteScope, chain, address, priceUsd, marketCapUsd, liquidityUsd, exactSupply);
     const supply = Tango.Supply?.resolve?.({
       chain, address, launchpad, launchMode, marketCapUsd, priceUsd, totalSupply: exactSupply,
-      observedAt, source: 'GMGN', priceProvenance: priceUsd > 0 ? 'OBSERVED_PRICE' : '',
+      ...times, source: 'GMGN', priceProvenance: priceUsd > 0 ? 'OBSERVED_PRICE' : '',
       supplySource: exactSupply > 0 ? 'GMGN_EXACT' : ''
     }) || null;
     const marketCapDerived = !(priceUsd > 0) && Boolean(supply) && marketCapUsd > 0;
@@ -726,18 +776,15 @@
     return {
       priceUsd: resolvedPriceUsd, marketCapUsd, liquidityUsd, nativePriceUsd: 0,
       totalSupply: Number(supply?.totalSupply || 0), supplySource: supply?.source || '', launchpad, launchMode,
-      priceObservedAt: priceUsd > 0 ? observedAt : 0,
+      ...times,
       priceSource: priceUsd > 0 ? 'GMGN' : '',
-      marketCapObservedAt: marketCapUsd > 0 ? observedAt : 0,
       marketCapSource: marketCapUsd > 0 ? 'GMGN' : '',
-      liquidityObservedAt: liquidityUsd > 0 ? observedAt : 0,
       liquiditySource: liquidityUsd > 0 ? 'GMGN' : '',
-      totalSupplyObservedAt: exactSupply > 0 ? observedAt : 0,
       totalSupplyObservationSource: exactSupply > 0 ? 'GMGN' : '',
       valuationMode: marketCapDerived ? 'MARKET_CAP' : 'PRICE',
       priceProvenance: marketCapDerived ? 'MARKET_CAP_DERIVED' : (resolvedPriceUsd > 0 ? 'OBSERVED_PRICE' : ''),
       ...(marketCapDerived ? { marketCapDivisor: supply.totalSupply } : {}),
-      source: 'GMGN', observedAt
+      source: 'GMGN'
     };
   }
 
@@ -837,34 +884,125 @@
     };
   }
 
+  // A referral URL can retain ?chain=bsc even after GMGN restores a multi-
+  // selection. Both controls must belong to the same main; URL alone, an
+  // unrelated picker or the previous list during a transition cannot opt in.
+  function persistedTrenchSelection(main, setting = main?.querySelector(MIX_SETTING)) {
+    if (!main || setting?.closest?.('main') !== main) return null;
+    const bar = main.querySelector('[data-sentry-component="ChainMultiSelectBar"]');
+    if (!bar || bar.closest('main') !== main) return null;
+    const selected = new Set(Array.from(bar.querySelectorAll(SELECTED_CHAIN),
+      node => node.getAttribute('data-testid').slice('chain-multi-select-bar-option-'.length).toLowerCase()).filter(Boolean));
+    return selected.size ? selected : null;
+  }
+
   function isCombinedTrenchPage(url = global.location?.href || '') {
     let parsed;
     try { parsed = new URL(url); } catch { return false; }
-    return parsed.hostname === 'gmgn.ai'
-      && (parsed.pathname === '/' || /^\/r\/[^/]+\/?$/.test(parsed.pathname))
-      && !parsed.searchParams.has('chain')
-      && Boolean(document.querySelector?.('[data-sentry-component="MixBuyAmount"]'));
+    if (parsed.hostname !== 'gmgn.ai'
+      || !(parsed.pathname === '/' || /^\/r\/[^/]+\/?$/.test(parsed.pathname))) return false;
+    if (!parsed.searchParams.has('chain')) {
+      // A wallet-tracking sidebar can also render MixBuyAmount. On modern
+      // pages require evidence in the trench toolbar, not elsewhere in main.
+      if (!document.querySelector?.(TRENCH_BODY)) return Boolean(document.querySelector?.(MIX_AMOUNT));
+      const toolbar = TRENCH_BODY + ' [data-testid="trenches-toolbar"]';
+      return Boolean(document.querySelector(toolbar + ' ' + MIX_AMOUNT));
+    }
+    if (!Tango.Chains.fromUrl(url)?.capabilities.trench) return false;
+    return persistedTrenchSelection(document.querySelector?.('main ' + MIX_SETTING)?.closest?.('main'))?.size >= 2;
   }
 
-  function cardChain(card) {
-    const pageChain = chainFromUrl();
-    if (pageChain) return pageChain;
-    if (!isCombinedTrenchPage()) return null;
+  function embeddedMultiToolbar(toolbar) {
+    if (!toolbar?.matches?.(FLOAT_TOOLBAR)
+      || !toolbar.closest(DETAIL_TRENCH)
+      || !toolbar.querySelector('[data-testid="trenches-float-inputs"]')
+      || !toolbar.querySelector('[data-sentry-component="FullMixBuySellConfig"] ' + MIX_AMOUNT)) return false;
+    const main = toolbar.closest('main');
+    if (!main?.closest('[data-sentry-component="TrenchPage"]')) return false;
+    const triggers = main.querySelectorAll('[data-testid="chain-multi-select-trigger"]');
+    if (triggers.length !== 1 || triggers[0].closest('main') !== main) return false;
+    const count = String(triggers[0].textContent || '').replace(/[\uE000-\uF8FF\s]/g, '');
+    return /^\d+$/.test(count) && Number(count) >= 2;
+  }
+
+  function hasEmbeddedCombinedTrench() {
+    return isTokenDetailPage()
+      && Array.from(document.querySelectorAll?.(DETAIL_TRENCH + ' ' + FLOAT_TOOLBAR) || []).some(embeddedMultiToolbar);
+  }
+
+  // Owned by exactly one synchronous discovery or badge refresh. Never attach
+  // this cache to a binding or pass it to Guard, pending intents or execution.
+  function trenchLayoutRead() {
+    return { selections: new Map(), columns: new Map(), floats: new Map() };
+  }
+
+  function trenchCardMode(card, routeChain = chainFromUrl(), column, layout) {
+    if (!routeChain && !isCombinedTrenchPage()) return 'blocked';
+    if (!card?.matches?.(TRENCH_CARD)) return routeChain ? 'single' : 'combined';
+    if (routeChain && isTokenDetailPage()) {
+      const toolbar = column === undefined ? trenchColumn(card) : column;
+      if (layout?.floats.has(toolbar)) return layout.floats.get(toolbar);
+      const mode = embeddedMultiToolbar(toolbar) ? 'embedded'
+        : toolbar?.querySelector?.(MIX_AMOUNT) ? 'blocked' : 'single';
+      layout?.floats.set(toolbar, mode);
+      return mode;
+    }
+    const main = card.closest('main');
+    let selected = layout?.selections.get(main);
+    if (selected === undefined) {
+      const setting = main?.querySelector(MIX_SETTING);
+      selected = setting ? persistedTrenchSelection(main, setting) : false;
+      layout?.selections.set(main, selected);
+    }
+    const toolbar = column === undefined ? trenchColumn(card) : column;
+    const mixedInput = Boolean(toolbar?.querySelector?.(MIX_AMOUNT));
+    if (selected === false) {
+      if (routeChain) return mixedInput ? 'blocked' : 'single';
+      return mixedInput ? 'combined' : 'blocked';
+    }
+    if (selected?.size === 1) {
+      // FullMixBuySetting/FullMixBuySellConfig remain mounted with one
+      // selected chain. Only the column's own mixed input rules out singles.
+      return routeChain && selected.has(routeChain) && !mixedInput
+        ? 'single' : 'blocked';
+    }
+    return mixedInput && selected?.has(String(card.getAttribute('data-trenches-token-chain') || '').toLowerCase())
+      ? 'combined' : 'blocked';
+  }
+
+  function isCombinedTrenchCard(card) {
+    const mode = trenchCardMode(card);
+    return (mode === 'combined' || mode === 'embedded') && Boolean(cardChain(card, mode));
+  }
+
+  function cardChain(card, mode = trenchCardMode(card)) {
+    if (mode === 'blocked') return null;
+    const pageChain = mode === 'single' ? chainFromUrl() : null;
     const declared = String(card?.getAttribute?.('data-trenches-token-chain') || '').toLowerCase();
+    const declaredAddress = card?.getAttribute?.('data-trenches-token-address');
+    // The page can already be on the next chain while GMGN still displays
+    // recycled cards. Never relabel those cards using the new route alone.
+    if (pageChain) {
+      if (declared && declared !== pageChain) return null;
+      if (declaredAddress && !Tango.Chains.validateAddress(pageChain, declaredAddress)) return null;
+      if (!declared && !declaredAddress && !card?.matches?.(TRENCH_CARD)) return pageChain;
+      if (isTokenDetailPage() && card.matches?.(TRENCH_CARD)
+        && !card.closest?.(DETAIL_TRENCH) && !card.closest?.('[data-sentry-component="PumpSubX"]')) return null;
+    } else if (card?.matches?.(TRENCH_CARD) && (!declared || !declaredAddress)) return null;
     const rawHref = card?.getAttribute?.('href');
+    if (pageChain && !rawHref) return pageChain;
     let href;
     try { href = new URL(rawHref || '', global.location?.origin || 'https://gmgn.ai'); } catch { return null; }
     const linked = href.hostname === 'gmgn.ai' && isTokenDetailPage(href.href) ? chainFromUrl(href.href) : null;
-    if (!linked || (declared && declared !== linked)) return null;
-    const declaredAddress = card?.getAttribute?.('data-trenches-token-address');
+    if (!linked || (declared && declared !== linked) || (pageChain && pageChain !== linked)) return null;
     if (declaredAddress && (!Tango.Chains.validateAddress(linked, declaredAddress)
       || Tango.Chains.normalizeAddress(linked, declaredAddress)
         !== Tango.Chains.normalizeAddress(linked, tokenAddressFromUrl(href.href)))) return null;
     return linked;
   }
 
-  function quickBuyChainAllowed(card, chain) {
-    return Boolean(chain && hasQuickBuyList() && cardChain(card) === chain);
+  function quickBuyChainAllowed(card, chain, mode) {
+    return Boolean(chain && hasQuickBuyList() && cardChain(card, mode) === chain);
   }
 
   function isTrenchPage(url = global.location?.href || '') {
@@ -881,7 +1019,8 @@
   function hasQuickBuyList() {
     return isTrenchPage() || Boolean(isTokenDetailPage()
       && Tango.Chains.get(chainFromUrl())?.capabilities.trench
-      && document.querySelector?.('[data-sentry-component="PumpSubX"] .BuyButton-continer'));
+      && (document.querySelector?.('[data-sentry-component="PumpSubX"] .BuyButton-continer')
+        || document.querySelector?.(DETAIL_TRENCH + ' ' + TRENCH_CARD + ' .BuyButton-continer')));
   }
 
   function readAfterBuyDetailMode(root = document) {
@@ -915,15 +1054,38 @@
     return Tango.Chains.validateAddress(chain.id, address);
   }
 
-  function trenchColumn(card) {
+  function trenchColumn(card, layout) {
+    // GMGN collapses titles in narrow columns and moves them outside the
+    // recycler on details. Resolve the nearest list and only its own toolbar.
+    // Never walk out to a titled ancestor spanning several columns.
+    const body = card?.closest?.(TRENCH_BODY);
+    const list = card?.closest?.(TRENCH_LIST);
+    if (body || list) {
+      const page = card.getAttribute?.('data-trenches-token-page');
+      if (!body || !list || !card.matches?.(TRENCH_CARD) || !TRENCH_PAGES.includes(page)
+        || list.getAttribute('data-testid') !== 'trenches' + page
+        || list.closest(TRENCH_BODY) !== body) return null;
+      let parts = layout?.columns.get(body);
+      if (!parts) {
+        parts = body.querySelectorAll(TRENCH_TOOLBAR + ',' + TRENCH_LIST);
+        layout?.columns.set(body, parts);
+      }
+      if (parts.length !== 2) return null;
+      const toolbar = parts[0] === list ? parts[1] : parts[0];
+      return toolbar.matches(TRENCH_TOOLBAR) && toolbar.closest(TRENCH_BODY) === body
+        && !toolbar.closest(TRENCH_LIST) ? toolbar : null;
+    }
+    if (card?.closest?.(TOKEN_VIEW_SELECTOR)) return null;
     const cached = trenchColumns.get(card);
-    if (cached?.isConnected && cached.contains(card)) return cached;
+    if (cached?.isConnected && cached.contains(card)
+      && !(cached.querySelectorAll?.(TRENCH_INPUT)?.length > 1)) return cached;
     const headings = ['新创建', '即将打满', '已开盘', 'new creation', 'about to graduate', 'launched'];
     let candidate = card?.parentElement;
     for (let depth = 0; depth < 8 && candidate; depth += 1, candidate = candidate.parentElement) {
       const text = (candidate.textContent || '').trim().toLowerCase();
       const hasHeading = headings.some((heading) => text.startsWith(heading) || text.includes(`${heading}\n`));
       if (hasHeading && candidate.querySelector('[class~="group/a"]')) {
+        if (candidate.querySelectorAll?.(TRENCH_INPUT)?.length > 1) return null;
         trenchColumns.set(card, candidate);
         return candidate;
       }
@@ -1075,7 +1237,7 @@
       const value = match[1].trim() || String(lines[index + 1] || '').trim();
       const explicitUsd = parseUsdMoney(value);
       if (explicitUsd > 0) return explicitUsd;
-      if (/^[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)\s*[KM]$/i.test(value)) {
+      if (/^[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)\s*(?:[KM万萬亿億]|[万萬][亿億])$/i.test(value)) {
         return parseMoney(value);
       }
       return 0;
@@ -1116,12 +1278,15 @@
 
   function tokenItemRootsInAddedNode(node) {
     const found = [];
-    if (node?.matches?.(TOKEN_ITEM_ROOT_SELECTOR)) found.push(node);
-    node?.querySelectorAll?.(TOKEN_ITEM_ROOT_SELECTOR).forEach((root) => found.push(root));
+    for (const selector of [TOKEN_ITEM_ROOT_SELECTOR, TOKEN_VIEW_SELECTOR]) {
+      if (node?.matches?.(selector)) found.push(node);
+      node?.querySelectorAll?.(selector).forEach((root) => found.push(root));
+    }
     return [...new Set(found)];
   }
 
   function uniqueCardAddressHref(card, chain) {
+    const declared = card?.getAttribute?.('data-trenches-token-address');
     const hrefs = [card?.getAttribute?.('href'), ...Array.from(card?.querySelectorAll?.('a[href]') || [])
       .map((link) => link.href || link.getAttribute?.('href'))];
     const byAddress = new Map();
@@ -1131,6 +1296,10 @@
       const address = tokenAddressFromUrl(href);
       if (!Tango.Chains.validateAddress(chain, address)) continue;
       const normalizedAddress = Tango.Chains.normalizeAddress(chain, address);
+      if (declared && (!Tango.Chains.validateAddress(chain, declared)
+        || normalizedAddress !== Tango.Chains.normalizeAddress(chain, declared))) {
+        return { href: '', unambiguous: false };
+      }
       // The card's GMGN href is first. A late launchpad icon for the same
       // token must not replace that evidence and invalidate a live binding.
       if (!byAddress.has(normalizedAddress)) byAddress.set(normalizedAddress, href);
@@ -1173,6 +1342,8 @@
         quickBuySeenTokenRoots.add(root);
         const card = root.matches?.('[class~="group/a"]') ? root
           : root.querySelector?.('[class~="group/a"]');
+        if (root.matches?.(TOKEN_VIEW_SELECTOR)
+          && (root.querySelectorAll(TRENCH_CARD).length !== 1 || cardChain(card) !== chain || !trenchColumn(card))) continue;
         const slots = Array.from(card?.querySelectorAll?.('.BuyButton-continer') || [])
           .filter((slot) => slot?.isConnected);
         const slot = slots.length === 1 ? slots[0] : null;
@@ -1208,7 +1379,7 @@
 
   function tokenItemRootsForCard(card) {
     const roots = tokenItemRootsInAddedNode(card);
-    const ancestor = card?.closest?.(TOKEN_ITEM_ROOT_SELECTOR);
+    const ancestor = card?.closest?.(TOKEN_ITEM_ROOT_SELECTOR) || card?.closest?.(TOKEN_VIEW_SELECTOR);
     if (ancestor) roots.unshift(ancestor);
     return [...new Set(roots)];
   }
@@ -1251,6 +1422,9 @@
     )) || null;
   }
 
+  // Reading the same rounded MC during a click, a badge refresh, or a scan
+  // is not a market event. Recycled cards must start a new token observation.
+  const cardCapObservations = new WeakMap();
   function cardMarketSnapshot(card, chain, address, token = {}) {
     // New trenches render the MC prefix through CSS/icon content, so it is
     // absent from innerText. Read the explicitly identified field, never V/N.
@@ -1258,6 +1432,19 @@
     const marketCapUsd = marketCapField
       ? parseUsdMoney(marketCapField.textContent)
       : cardMarketCap(card?.innerText || card?.textContent || '');
+    const key = trenchSnapshotKey(chain, address);
+    const previous = cardCapObservations.get(card);
+    let observedAt = 0;
+    if (card && key && marketCapUsd > 0) {
+      if (previous?.key === key && previous.marketCapUsd === marketCapUsd) {
+        observedAt = previous.observedAt;
+      } else {
+        observedAt = Date.now();
+        cardCapObservations.set(card, { key, marketCapUsd, observedAt });
+      }
+    } else if (previous && previous.key !== key) {
+      cardCapObservations.delete(card);
+    }
     const supply = Tango.Supply?.resolve?.({
       chain, launchpad: token.launchpad, launchMode: token.launchMode, marketCapUsd, priceUsd: 0
     }) || null;
@@ -1267,6 +1454,7 @@
     return {
       priceUsd,
       marketCapUsd, liquidityUsd: 0, nativePriceUsd: 0,
+      ...(!(marketCapUsd > 0) && /\d/.test(marketCapField?.textContent || '') ? { invalidMarketCap: true } : {}),
       totalSupply: Number(supply?.totalSupply || 0), supplySource: supply?.source || '',
       provisionalSupply,
       provisional: provisionalSupply > 0,
@@ -1275,7 +1463,7 @@
       priceProvenance: provisionalSupply > 0 ? 'SYNTHETIC_PRICE'
         : (supply ? 'MARKET_CAP_DERIVED' : ''),
       ...(supply ? { marketCapDivisor: supply.totalSupply } : {}),
-      source: 'GMGN_TRENCH', observedAt: marketCapUsd > 0 ? Date.now() : 0
+      source: 'GMGN_TRENCH', observedAt
     };
   }
 
@@ -1387,6 +1575,17 @@
     if (replacement.dataset.tangoPaperAction !== 'quick-buy') replacement.dataset.tangoPaperAction = 'quick-buy';
   }
 
+  function markPaperQuickBuy(slot, { replacement, actionId, bindingNonce, generation, state }) {
+    Object.assign(replacement.dataset, {
+      tangoPaperAction: 'quick-buy', tangoActionId: actionId,
+      tangoBindingNonce: bindingNonce, tangoCardGeneration: String(generation), tangoPaperState: state
+    });
+    Object.assign(slot.dataset, {
+      tangoQuickBuy: '1', tangoActionId: actionId,
+      tangoBindingNonce: bindingNonce, tangoCardGeneration: String(generation), tangoPaperState: state
+    });
+  }
+
   function registerPaperQuickBuy(slot, binding, actionId = binding?.actionId) {
     const replacement = binding?.replacement;
     const expectedActionId = String(actionId || '').trim();
@@ -1404,14 +1603,7 @@
       Tango.NativeQuickBuyGuard?.revokePaperAction?.(replacement);
       return false;
     }
-    Object.assign(replacement.dataset, {
-      tangoPaperAction: 'quick-buy', tangoActionId: expectedActionId,
-      tangoBindingNonce: bindingNonce, tangoCardGeneration: String(generation), tangoPaperState: state
-    });
-    Object.assign(slot.dataset, {
-      tangoQuickBuy: '1', tangoActionId: expectedActionId,
-      tangoBindingNonce: bindingNonce, tangoCardGeneration: String(generation), tangoPaperState: state
-    });
+    markPaperQuickBuy(slot, { replacement, actionId: expectedActionId, bindingNonce, generation, state });
     return Tango.NativeQuickBuyGuard?.registerPaperAction?.(replacement, {
       slot, card, binding, actionId: expectedActionId, bindingNonce, generation, state,
       chain, address, href, amountNative, validate: binding.validate
@@ -1464,6 +1656,8 @@
 
   function stagePaperBinding(slot, binding) {
     binding.slot = slot;
+    binding.trenchMode = trenchCardMode(binding.card);
+    binding.routeHref = global.location?.href;
     binding.pendingOnly = false;
     binding.replacement.disabled = false;
     binding.replacement.removeAttribute?.('aria-disabled');
@@ -1531,7 +1725,7 @@
   function recordQuickBuyIdentityIntent(binding, context = {}, now = Date.now()) {
     pruneExpiredQuickBuyIdentityIntents(now);
     if (!binding?.slot || binding.slot.__tangoQuickBuyBinding !== binding
-      || binding.state !== 'resolving-identity' || !binding.replacement?.isConnected
+      || binding.state !== 'resolving-identity' || !binding.replacement?.isConnected || binding.column === null
       || !(Number(binding.amountNative) > 0) || !liveQuickBuyIdentityMatches(binding)
       || typeof context.onQuickBuy !== 'function'
       || binding.paperLabel !== context.paperLabel || binding.policyKey !== context.policyKey
@@ -1601,13 +1795,17 @@
       || slot.__tangoQuickBuyBinding !== binding
       || slot.__tangoReplacementQuickBuy !== binding.replacement
       || slot.__tangoQuickBuyCard !== card
+      || binding.routeHref !== global.location?.href
       || slot.matches?.('.BuyButton-continer') !== true
       || slot.closest?.('[class~="group/a"]') !== card
-      || !quickBuyChainAllowed(card, binding.chain)
       || cardGeneration(card) !== binding.generation
       || (binding.tradeAction?.key || 'BUY') !== quickBuyTradeAction(slot).key) return false;
+    const column = trenchColumn(card);
+    const mode = trenchCardMode(card, chainFromUrl(), column);
+    if ((binding.column !== undefined && binding.column !== column)
+      || binding.trenchMode !== mode || !quickBuyChainAllowed(card, binding.chain, mode)) return false;
     const liveControl = nativeQuickBuyControl(slot);
-    if (Number(cardQuickBuyAmount(card, liveControl, slot, binding.amountNative)) !== Number(binding.amountNative)
+    if (Number(cardQuickBuyAmount(card, liveControl, slot, binding.amountNative, column, mode)) !== Number(binding.amountNative)
       || quickBuyAmountChain(card, liveControl, slot, binding.chain) !== (binding.amountChain || binding.chain)) return false;
     if (binding.state === 'resolving-identity') {
       return !binding.birth || quickBuyBirthMatchesBinding(binding.birth, binding);
@@ -1626,6 +1824,7 @@
       && binding?.slot?.__tangoQuickBuyBinding === binding
       && binding.state === 'resolving-identity'
       && binding.card === intent.card
+      && binding.column !== null && (binding.column === undefined || binding.column === trenchColumn(binding.card))
       && binding.generation === intent.generation
       && binding.actionId === intent.actionId
       && binding.bindingNonce === intent.bindingNonce
@@ -1689,11 +1888,12 @@
       ? `Tango Paper Sell ${tradeAction.breakeven ? 'Recover Cost' : tradeAction.valid ? tradeAction.sellPercent + '%' : 'unavailable'}`
       : `Tango Paper Buy ${binding.amountNative} ${nativeSymbol}`.trim();
     const copy = state === 'resolving-identity'
-      ? 'Tango paper click accepted — confirming token identity'
+      ? 'Tango Paper — waiting for token identity'
       : (state === 'in-flight'
         ? 'Tango paper order is processing'
         : readyCopy);
-    const presetNote = isCombinedTrenchPage() && tradeAction.side === 'BUY'
+    const presetNote = (binding.trenchMode ? binding.trenchMode !== 'single' : isCombinedTrenchCard(binding.card))
+      && tradeAction.side === 'BUY'
       ? (binding.paperLabel === '模拟盘'
         ? ' · 使用 Tango ' + Tango.Chains.get(binding.chain).name + ' 原生币买入预设'
         : ' · Tango ' + Tango.Chains.get(binding.chain).name + ' native preset')
@@ -1740,6 +1940,7 @@
 
 
   function lockedQuickBuyActionHost(slot, replacement = null) {
+    if (isDirectTradeSlot(slot)) return slot;
     const parent = replacement?.parentElement;
     if (parent?.matches?.('[class~="group/btn"]')
       && parent.closest?.('.BuyButton-continer') === slot) return parent;
@@ -1775,11 +1976,19 @@
 
   // Read GMGN's authored sizing signals. Computed geometry already includes
   // our overrides after mounting, so it cannot identify a later native setting.
+  function isDirectTradeSlot(slot) {
+    return slot?.matches?.('[data-testid="quickbuy"]')
+      && slot.parentElement?.matches?.('[data-sentry-component="TradeButtonsView"]');
+  }
+
   function nativeQuickBuyProfile(slot, replacement, knownNativeControl) {
     if (slot?.matches?.('[data-sentry-component="SellButton"]')) {
-      const group = slot.closest?.('[data-sentry-component="BuyButtons"]');
+      const groupSelector = slot.closest?.('[data-sentry-component="BuyButtons"]')
+        ? '[data-sentry-component="BuyButtons"]' : '[data-sentry-component="TradeButtonsView"]';
+      const group = slot.closest?.(groupSelector);
       const peers = Array.from(group?.querySelectorAll?.('.BuyButton-continer') || [])
-        .filter((peer) => peer !== slot && peer.closest?.('[data-sentry-component="BuyButtons"]') === group
+        .filter((peer) => peer !== slot && peer.closest?.(groupSelector) === group
+          && !peer.matches?.('[data-sentry-component="SellButton"]')
           && quickBuyTradeAction(peer).side === 'BUY');
       if (peers.length === 1) {
         const pairedProfile = nativeQuickBuyProfile(peers[0], peers[0].__tangoReplacementQuickBuy);
@@ -1790,6 +1999,7 @@
     const host = lockedQuickBuyActionHost(slot, replacement);
     const native = (knownNativeControl === undefined ? nativeQuickBuyControl(slot) : knownNativeControl) || binding?.nativeControl;
     const sources = [...new Set([host, slot, native].filter(Boolean))];
+    const direct = isDirectTradeSlot(slot);
     const inline = (node, name) => node.style?.getPropertyValue?.(name)
       || String(node.style?.cssText || '').match(new RegExp('(?:^|;)\\s*' + name + '\\s*:\\s*([^;]+)'))?.[1] || '';
     const px = (value) => /^\s*\d+(?:\.\d+)?px\s*$/.test(value)
@@ -1798,6 +2008,11 @@
       const classes = String(node.className || '');
       const pointerHeight = sources.map((item) => px(inline(item, '--quick-buy-pointer-height'))).find(Boolean);
       if (/(?:^|\s)!?h-full(?:\s|$)/.test(classes) && pointerHeight) {
+        // TradeButtonsView is bottom-offset even in full-height mode. Use the
+        // authored hit area so two adjacent buttons stay within the card.
+        if (direct) return { id: 'giant', heightPx: pointerHeight,
+          widthPx: px(inline(node, '--quick-buy-pointer-width')) || pointerHeight,
+          amountTextPx: 14, hintTextPx: 10 };
         return { id: 'giant', heightPx: pointerHeight, heightCss: '100%', widthPx: null,
           amountTextPx: 14, hintTextPx: 10 };
       }
@@ -1805,7 +2020,7 @@
       const height = authoredHeight ? px(authoredHeight + 'px') : px(inline(node, 'height'));
       if (!height) continue;
       const id = height <= 24 ? 'small' : height <= 32 ? 'large' : height === 44 ? 'ultra' : 'giant';
-      return { id, heightPx: height, widthPx: null,
+      return { id, heightPx: height, widthPx: direct ? ({small:72, large:82, ultra:96, giant:100})[id] : null,
         amountTextPx: height <= 32 ? 12 : height === 44 ? 13 : 14,
         hintTextPx: height <= 24 ? 9 : 10 };
     }
@@ -1837,6 +2052,7 @@
   function applyLockedQuickBuyPresentation(replacement, slot = null) {
     if (!replacement) return LOCKED_QUICK_BUY_PROFILE;
     const profile = nativeQuickBuyProfile(slot, replacement);
+    if (isDirectTradeSlot(slot)) setQuickBuyClass(slot, 'tango-native-buy-overridden', true);
     applyQuickBuyGeometry(slot, profile);
     if (replacement.className !== 'tango-list-quick-buy') replacement.className = 'tango-list-quick-buy';
     if (replacement.style && replacement.style.cssText !== '') replacement.style.cssText = '';
@@ -1889,7 +2105,9 @@
 
   function selectQuickBuyAmount(columnValue, nativeText, previousAmount, defaultAmount) {
     if (columnValue != null) {
-      const value = String(columnValue).replaceAll(',', '').trim();
+      const raw = String(columnValue).trim();
+      if (raw.includes(',') && !/^[-+]?\d{1,3}(?:,\d{3})+(?:\.\d*)?$/.test(raw)) return 0;
+      const value = raw.replaceAll(',', '');
       if (value) {
         if (!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(value)) return 0;
         const amount = Number(value);
@@ -1920,6 +2138,9 @@
   // Combination mode reuses each target chain's own Tango native-coin
   // presets. GMGN's cross-chain input currency is deliberately not an order unit.
   let combinedBuyPresets = () => null;
+  // Keep the chain default distinct from the last bound order. A just-cleared
+  // field must invalidate an old preview even before the next animation frame.
+  const slotDefaults = new WeakMap();
   function quickBuyAmountChain(_card, _nativeControl, _slot, targetChain) {
     return targetChain;
   }
@@ -1928,11 +2149,13 @@
     return Tango.Chains.get(quickBuyAmountChain(card, control, slot, chain))?.nativeSymbol || '—';
   }
 
-  function cardQuickBuyAmount(card, nativeControl, slot, defaultAmountSol) {
+  function cardQuickBuyAmount(card, nativeControl, slot, defaultAmountSol, column = trenchColumn(card),
+    mode = trenchCardMode(card, chainFromUrl(), column)) {
     const action = quickBuyTradeAction(slot);
     if (action.side === 'SELL') return action.valid ? action.sellPercent || 1 : 0;
-    if (isCombinedTrenchPage()) {
-      const chain = cardChain(card);
+    if (mode === 'blocked') return 0;
+    if (mode !== 'single') {
+      const chain = cardChain(card, mode);
       if (!chain) return 0;
       const slots = Array.from(card?.querySelectorAll?.('.BuyButton-continer') || []);
       const secondary = slots.length > 1 && slots.includes(slot) && slots.at(-1) !== slot;
@@ -1940,16 +2163,26 @@
       const value = Number(presets?.[secondary ? 1 : 0] ?? presets?.[0]);
       return Number.isFinite(value) && value > 0 ? value : 0;
     }
-    const columnInput = trenchColumn(card)?.querySelector('[data-sentry-component="BuyAmountInput"] input');
     // The secondary preset is independent of the primary column input. The
     // current native action can also be the slot itself rather than a child.
     const slots = Array.from(card?.querySelectorAll?.('.BuyButton-continer') || []);
     const secondary = slots.length > 1 && slots.includes(slot) && slots.at(-1) !== slot;
-    const rootText = Array.from(slot?.childNodes || [])
-      .filter((node) => node.nodeType === 3).map((node) => node.textContent || '').join(' ');
-    const nativeText = nativeControl?.textContent || rootText;
-    return selectQuickBuyAmount(secondary ? undefined : columnInput?.value,
-      nativeText, slot.dataset.tangoAmountSol, defaultAmountSol);
+    let columnInput;
+    if (!secondary) {
+      if (column?.matches?.(TRENCH_TOOLBAR)) {
+        const inputs = column.querySelectorAll(TRENCH_INPUT);
+        if (inputs.length !== 1) return null;
+        columnInput = inputs[0];
+      } else columnInput = column?.querySelector(TRENCH_INPUT);
+    }
+    const nativeText = nativeControl?.textContent || Array.from(slot?.childNodes || [])
+      .filter(node => node.nodeType === 3 || (node.nodeType === 1 && node.matches?.('span')
+        && !containsPaperQuickBuyControl(node)))
+      .map(node => node.textContent || '').join(' ');
+    const directPrimary = columnInput && isDirectTradeSlot(slot);
+    return selectQuickBuyAmount(columnInput?.value, nativeText,
+      directPrimary ? null : slot.dataset.tangoAmountSol,
+      directPrimary ? slotDefaults.get(slot) ?? defaultAmountSol : defaultAmountSol);
   }
 
   function renderQuickBuyContent(replacement, paperLabel, amountNative, nativeSymbol, tradeAction = { side: 'BUY' }) {
@@ -2029,9 +2262,10 @@
         await onQuickBuy({
           actionId, token: { ...token }, quote: { ...quote },
           amountNative, amountSol: amountNative, sourceUrl: evidence.href,
-          ...(isCombinedTrenchPage() ? { amountChain: binding.amountChain,
-            validate: () => liveQuickBuyIdentityMatches(slot.__tangoQuickBuyBinding)
-              && slot.__tangoQuickBuyBinding?.actionId === actionId } : {}),
+          ...(binding.trenchMode !== 'single' ? { amountChain: binding.amountChain } : {}),
+          ...(binding.trenchMode === 'embedded' ? { embeddedCombined: true } : {}),
+          validate: () => liveQuickBuyIdentityMatches(slot.__tangoQuickBuyBinding)
+            && slot.__tangoQuickBuyBinding?.actionId === actionId,
           ...(binding.tradeAction?.side === 'SELL' ? {
             side: 'SELL', sellPercent: binding.tradeAction.sellPercent, breakeven: binding.tradeAction.breakeven
           } : {})
@@ -2057,6 +2291,55 @@
     if (!replacement?.isConnected) slot?.appendChild?.(replacement);
   }
 
+  function blockedQuickBuyState(card, slot, column, amount, amountChain) {
+    if (amount === null || (!column && (card.matches?.(TRENCH_CARD)
+      || card.closest?.(TRENCH_BODY) || card.closest?.(TOKEN_VIEW_SELECTOR)))) return 'unresolved-column';
+    return (!(amount > 0) || !amountChain) && quickBuyTradeAction(slot).side === 'BUY'
+      ? 'invalid-amount' : '';
+  }
+
+  // A missing column or an invalid amount is never an intent. Keep one
+  // disabled, unregistered placeholder until the source becomes actionable.
+  function showBlockedQuickBuy(slot, card, chain, column, nativeControl, paperLabel, state) {
+    let binding = slot.__tangoQuickBuyBinding;
+    if (binding?.state !== state || binding.card !== card || binding.chain !== chain
+      || binding.paperLabel !== paperLabel || !binding.replacement?.isConnected
+      || binding.tradeAction.key !== quickBuyTradeAction(slot).key) {
+      const previous = publicationSnapshot(slot);
+      const { replacement } = createQuickBuyReplacement(
+        slot, card, chain, nativeControl, '—', paperLabel, Tango.Chains.get(chain)
+      );
+      const { generation, bindingNonce } = createQuickBuyGeneration({ card });
+      binding = {
+        slot, card, chain, column, replacement, nativeControl, tradeAction: quickBuyTradeAction(slot),
+        paperLabel, amountNative: 0, invalidAmount: true, state, generation, bindingNonce,
+        actionId: `tango-paper-${bindingNonce}`, validate: () => false
+      };
+      stagePaperBinding(slot, binding);
+      retirePreviousPaperBinding(previous, binding);
+      binding.pendingOnly = true;
+      replacement.title = state === 'invalid-amount'
+        ? 'Tango Paper Buy — enter a positive amount' : 'Tango Paper — waiting for column settings';
+      replacement.setAttribute?.('aria-label', replacement.title);
+      markPaperQuickBuy(slot, binding);
+      replacement.dataset.tangoPublished = '1';
+      slot.dataset.tangoAmountSol = '0';
+      slot.dataset.tangoPaperLabel = paperLabel;
+      delete slot.dataset.tangoTokenAddress;
+      delete slot.dataset.tangoBindingKey;
+      delete slot.__tangoOriginalQuickBuy;
+      trackedQuickBuySlots.add(slot);
+    }
+    const { replacement } = binding;
+    if (!replacement.disabled) replacement.disabled = true;
+    if (replacement.getAttribute?.('aria-disabled') !== 'true') replacement.setAttribute?.('aria-disabled', 'true');
+    setQuickBuyClass(slot, 'tango-native-buy-overridden', true);
+    mountQuickBuyReplacement(slot, nativeControl, replacement);
+    removeNativeQuickBuyControls(slot);
+    removeDuplicatePaperControls(slot, replacement);
+    applyLockedQuickBuyPresentation(replacement, slot);
+  }
+
   function createPendingQuickBuy(
     slot, card, nativeControl, chain, chainDefinition, amountNative, paperLabel,
     birth = null, onQuickBuy = null, policyKey = ''
@@ -2071,6 +2354,7 @@
     const actionId = `tango-paper-${bindingNonce}`;
     const binding = {
       slot, key: '', chain, address: '', href: '', card, nativeControl: nativeControl || null,
+      column: trenchColumn(card),
       replacement, actionId, bindingNonce, generation, state: 'resolving-identity',
       amountNative, amountChain: quickBuyAmountChain(card, nativeControl, slot, chain), paperLabel, policyKey, birth, birthAmountNative: amountNative, pendingOnly: false,
       tradeAction: quickBuyTradeAction(slot),
@@ -2124,6 +2408,7 @@
     });
     const nextBinding = Object.assign({}, binding, {
       slot, key: bindingKey, chain, address, href, card, actionId, bindingNonce, generation,
+      column: trenchColumn(card),
       amountNative, amountChain: quickBuyAmountChain(card, nativeControl, slot, chain), paperLabel, state: 'ready', invalidAmount: false,
       tradeAction: quickBuyTradeAction(slot),
       policyKey, onQuickBuy, chainDefinition,
@@ -2176,6 +2461,7 @@
     const cards = document.querySelectorAll('[class~="group/a"]');
     for (const card of cards) {
       if (found.size >= requested.size) break;
+      if (cardChain(card) !== chain) continue;
       const href = cardTokenHref(card, chain);
       if (!href) continue;
       const address = tokenAddressFromUrl(href);
@@ -2214,7 +2500,10 @@
       const closest = root?.closest?.('.BuyButton-continer');
       if (closest && add(closest)) break;
       const card = root?.closest?.('[class~="group/a"]');
-      const scope = card || root?.closest?.('[data-sentry-component="TrenchColumn"]');
+      // Only a toolbar change affects every slot in its column. A recycler
+      // item mutation has already contributed all its own slots above.
+      const scope = card || root?.closest?.(TRENCH_TOOLBAR)?.closest?.(TRENCH_BODY)
+        || root?.closest?.('[data-sentry-component="TrenchColumn"]');
       for (const slot of scope?.querySelectorAll?.('.BuyButton-continer') || []) {
         if (add(slot)) break;
       }
@@ -2238,8 +2527,9 @@
 
   function quickBuyBindingMatches(slot, binding, chain = cardChain(binding?.card)) {
     if (!binding || !slot?.isConnected || !binding.card?.isConnected || chain !== binding.chain) return false;
+    if (binding.routeHref !== global.location?.href || binding.trenchMode !== trenchCardMode(binding.card)) return false;
     if (slot.closest?.('[class~="group/a"]') !== binding.card) return false;
-    if (!trenchColumn(binding.card)) return false;
+    if (!binding.column || binding.column !== trenchColumn(binding.card)) return false;
     const href = cardTokenHref(binding.card, chain);
     const address = href ? Tango.Chains.normalizeAddress(chain, tokenAddressFromUrl(href)) : '';
     if (address !== binding.address || binding.key !== `${chain}:${address}`) return false;
@@ -2271,17 +2561,19 @@
     if (!slot?.isConnected || !binding?.card?.isConnected || !replacement?.isConnected) return false;
     if (binding.state === 'resolving-identity') {
       if (!setPaperState(slot, binding, 'resolving-identity')) return false;
-      if (nativeControl?.isConnected) syncQuickBuyPresentation(slot);
+      setQuickBuyClass(slot, 'tango-native-buy-overridden', true);
+      applyLockedQuickBuyPresentation(replacement, slot);
       removeNativeQuickBuyControls(slot);
       removeDuplicatePaperControls(slot, replacement);
       return true;
     }
-    if (binding.state !== 'resolving-identity') advanceCardGeneration(binding.card);
+    invalidateCardGeneration(binding);
     const generation = cardGeneration(binding.card);
     const bindingNonce = nextBindingNonce(generation);
     const actionId = `tango-paper-${bindingNonce}`;
     const nextBinding = Object.assign({}, binding, {
       slot, key: '', address: '', href: '', actionId, bindingNonce, generation,
+      column: trenchColumn(binding.card),
       state: 'resolving-identity', pendingOnly: false, operation: null,
       cardGenerationIdentity: cardGenerationIdentity(binding.card)
     });
@@ -2333,13 +2625,20 @@
       const binding = slot?.__tangoQuickBuyBinding;
       const replacement = binding?.replacement;
       if (!slot?.isConnected || !binding?.card?.isConnected || !replacement?.isConnected) return true;
+      if (isDirectTradeSlot(slot) && (!slot.classList.contains('tango-native-buy-overridden')
+        || !slot.classList.contains('tango-quick-buy-action-host'))) return true;
       const nativeControl = nativeQuickBuyControl(slot);
       if (nativeControl) return true;
       if (!quickBuyChainAllowed(binding.card, binding.chain) || slot.closest?.('[class~="group/a"]') !== binding.card) return true;
-      if (replacement.dataset?.tangoPublished !== '1'
-        || !Tango.NativeQuickBuyGuard?.isPaperActionTrusted?.(
-          replacement, paperGuardIdentity(binding)
-        )) return true;
+      if (replacement.dataset?.tangoPublished !== '1') return true;
+      if (binding.invalidAmount) {
+        const column = trenchColumn(binding.card);
+        const amount = cardQuickBuyAmount(binding.card, nativeControl, slot, 0.1, column);
+        if (!replacement.disabled || binding.tradeAction.key !== quickBuyTradeAction(slot).key
+          || blockedQuickBuyState(binding.card, slot, column, amount, binding.chain) !== binding.state) return true;
+      } else if (!Tango.NativeQuickBuyGuard?.isPaperActionTrusted?.(
+        replacement, paperGuardIdentity(binding)
+      )) return true;
       const profile = nativeQuickBuyProfile(slot, replacement, nativeControl);
       if (replacement.className !== 'tango-list-quick-buy'
         || replacement.style?.cssText
@@ -2355,7 +2654,9 @@
         || replacement.dataset?.tangoActionId !== binding.actionId
         || replacement.dataset?.tangoBindingNonce !== binding.bindingNonce
         || replacement.dataset?.tangoPaperState !== binding.state) return true;
-      probeSlots.push({ kind: binding.state === 'resolving-identity' ? 'pending' : 'identity', slot, nativeControl });
+      if (!binding.invalidAmount) {
+        probeSlots.push({ kind: binding.state === 'resolving-identity' ? 'pending' : 'identity', slot, nativeControl });
+      }
     }
     const unboundSlots = Array.from(document.querySelectorAll?.(
       '.BuyButton-continer:not([data-tango-quick-buy="1"])'
@@ -2374,7 +2675,7 @@
         const binding = probe.slot?.__tangoQuickBuyBinding;
         if (quickBuyBindingIdentityDrifted(probe.slot, binding, cardChain(binding?.card))
           || quickBuyAmountChain(binding.card, probe.nativeControl, probe.slot, binding.chain) !== (binding.amountChain || binding.chain)
-          || (isCombinedTrenchPage() && Number(cardQuickBuyAmount(binding.card, probe.nativeControl, probe.slot, binding.amountNative)) !== Number(binding.amountNative))) return true;
+          || (binding.trenchMode !== 'single' && Number(cardQuickBuyAmount(binding.card, probe.nativeControl, probe.slot, binding.amountNative)) !== Number(binding.amountNative))) return true;
         continue;
       }
       const nativeControl = probe.nativeControl || nativeQuickBuyControl(probe.slot);
@@ -2418,6 +2719,7 @@
     }
     let injected = 0;
     const warmedChains = new Set();
+    const layout = trenchLayoutRead();
     for (const slot of nativeSlots) {
       if (!slot?.isConnected) {
         restoreQuickBuySlot(slot, false);
@@ -2433,59 +2735,55 @@
         }
         continue;
       }
-      const chain = cardChain(card);
+      const column = trenchColumn(card, layout);
+      const mode = trenchCardMode(card, pageChain, column, layout);
+      const chain = cardChain(card, mode);
       const chainDefinition = Tango.Chains.get(chain);
       if (!chainDefinition) {
         if (existingBinding) restoreQuickBuySlot(slot, false);
         continue;
       }
       const amountChain = quickBuyAmountChain(card, nativeControl, slot, chain);
-      if (!pageChain) for (const id of [chain, amountChain].filter(Boolean)) {
+      if (mode !== 'single') for (const id of [chain, amountChain].filter(Boolean)) {
         if (!warmedChains.has(id)) { warmedChains.add(id); onChain(id); }
       }
-      const birth = quickBuyBirthForSlot(births, card, slot, chain);
+      const birth = mode === 'single' ? quickBuyBirthForSlot(births, card, slot, chain) : null;
       if (existingBinding && existingBinding.card !== card) {
-        advanceCardGeneration(existingBinding.card);
+        invalidateCardGeneration(existingBinding);
         restoreQuickBuySlot(slot, false);
         existingBinding = null;
         nativeControl = nativeQuickBuyControl(slot);
+      }
+      if (existingBinding && (existingBinding.trenchMode !== mode || existingBinding.routeHref !== global.location?.href)) {
+        cancelQuickBuyIdentityIntent(existingBinding, 'scope-change');
+        existingBinding = null;
       }
       if (existingBinding?.state === 'resolving-identity'
         && !quickBuyBirthMatchesBinding(existingBinding.birth, existingBinding)) {
         cancelQuickBuyIdentityIntent(existingBinding, 'birth-drift');
       }
-      const amountSol = cardQuickBuyAmount(card, nativeControl, slot, defaultAmountSol);
+      slotDefaults.set(slot, defaultAmountSol);
+      const amountSol = cardQuickBuyAmount(card, nativeControl, slot, defaultAmountSol, column, mode);
       const pendingAmount = amountSol > 0 ? amountSol : (Number(defaultAmountSol) || 0.1);
-      if ((!(amountSol > 0) || !amountChain) && quickBuyTradeAction(slot).side === 'BUY') {
-        if (holdQuickBuyPending(slot, existingBinding, nativeControl)
-          || createPendingQuickBuy(slot, card, nativeControl, chain, chainDefinition, 0, paperLabel, birth, onQuickBuy, policyKey)) {
-          const invalid = slot.__tangoQuickBuyBinding;
-          cancelQuickBuyIdentityIntent(invalid, 'invalid-amount');
-          invalid.invalidAmount = true;
-          invalid.replacement.disabled = true;
-          invalid.replacement.setAttribute?.('aria-disabled', 'true');
-          invalid.replacement.title = 'Tango Paper Buy — enter a positive amount';
-          invalid.replacement.setAttribute?.('aria-label', invalid.replacement.title);
-          invalid.replacement.dataset.tangoPaperState = 'invalid-amount';
-          slot.dataset.tangoPaperState = 'invalid-amount';
-          slot.dataset.tangoAmountSol = '0';
-          renderQuickBuyContent(invalid.replacement, paperLabel, '—', chainDefinition.nativeSymbol);
-          Tango.NativeQuickBuyGuard?.revokePaperAction?.(invalid.replacement);
-        }
+      const blocked = blockedQuickBuyState(card, slot, column, amountSol, amountChain);
+      if (blocked) {
+        showBlockedQuickBuy(slot, card, chain, column, nativeControl, paperLabel, blocked);
         continue;
       }
+      if (existingBinding?.invalidAmount) existingBinding = null;
       if (existingBinding?.state === 'resolving-identity'
         && (existingBinding.chain !== chain
+          || existingBinding.column !== column
           || Number(existingBinding.amountNative) !== Number(pendingAmount)
           || (existingBinding.tradeAction?.key || 'BUY') !== quickBuyTradeAction(slot).key
           || existingBinding.paperLabel !== paperLabel
           || existingBinding.policyKey !== policyKey)) {
         cancelQuickBuyIdentityIntent(existingBinding, 'binding-drift');
-        advanceCardGeneration(card);
+        invalidateCardGeneration(existingBinding);
         existingBinding = null;
         nativeControl = nativeQuickBuyControl(slot);
       }
-      if (!trenchColumn(card)) {
+      if (!column) {
         if (!(existingBinding?.card === card && holdQuickBuyPending(slot, existingBinding, nativeControl))
           && !createPendingQuickBuy(
             slot, card, nativeControl, chain, chainDefinition, pendingAmount, paperLabel,
@@ -2552,7 +2850,7 @@
         && existingBinding.cardGenerationIdentity
         && liveCardGenerationIdentity !== existingBinding.cardGenerationIdentity) {
         cancelQuickBuyIdentityIntent(existingBinding, 'card-reuse');
-        advanceCardGeneration(card);
+        invalidateCardGeneration(existingBinding);
         existingBinding = null;
       }
       if (existingBinding?.state === 'resolving-identity'
@@ -2566,6 +2864,7 @@
       }
       if (existingBinding?.replacement?.isConnected && existingBinding.key === bindingKey
         && existingBinding.href === href
+        && existingBinding.column === column
         && existingBinding.generation === cardGeneration(card)
         && (existingBinding.tradeAction?.key || 'BUY') === quickBuyTradeAction(slot).key
         && Number(existingBinding.amountNative) === amountSol && existingBinding.amountChain === amountChain && existingBinding.paperLabel === paperLabel
@@ -2600,7 +2899,7 @@
       if (existingBinding) {
         if (existingBinding.card === card
           && (existingBinding.chain !== chain || existingBinding.address !== address)) {
-          advanceCardGeneration(card);
+          invalidateCardGeneration(existingBinding);
         }
       }
       if (!nativeControl) nativeControl = nativeQuickBuyControl(slot);
@@ -2618,7 +2917,7 @@
       setQuickBuyClass(slot, 'tango-native-buy-overridden', true);
       const existingOperation = activeQuickBuyOperation(bindingKey, slot);
       const binding = {
-        slot, key: bindingKey, chain, address, href, card, nativeControl, replacement,
+        slot, key: bindingKey, chain, address, href, card, column, nativeControl, replacement,
         actionId, bindingNonce, generation, state: existingOperation ? 'in-flight' : 'ready',
         amountNative: amountSol, amountChain: quickBuyAmountChain(card, nativeControl, slot, chain), paperLabel, policyKey, onQuickBuy, chainDefinition, quickBuyProfile,
         tradeAction: quickBuyTradeAction(slot),
@@ -2700,27 +2999,37 @@
     if (!hasQuickBuyList() || typeof readDisplay !== 'function') return clearPositionBadges();
     const cards = new Map();
     const visited = new Set();
+    const retained = new Set();
+    const layout = trenchLayoutRead();
+    const routeChain = chainFromUrl();
     for (const slot of trackedQuickBuySlots) {
       const binding = slot.__tangoQuickBuyBinding;
       const card = binding?.card;
-      const chain = cardChain(card);
-      if (!chain || !slot.isConnected || !card?.isConnected || visited.has(card) || binding.chain !== chain
-        || slot.closest?.('[class~="group/a"]') !== card || !trenchColumn(card)) continue;
-      visited.add(card);
+      if (!slot.isConnected || !card?.isConnected || visited.has(card)
+        || slot.closest?.('[class~="group/a"]') !== card) continue;
+      if (roots?.length && !roots.some(root => root === card || card.contains?.(root) || root.contains?.(card))) {
+        visited.add(card);
+        if (positionBadgeCards.has(card)) retained.add(card);
+        continue;
+      }
       // Read-only holdings are independent of the quick-buy amount/pending action.
       // A fast current-card hint avoids quote/metadata parsing for unheld cards;
       // actual address evidence still validates every displayed holding.
       const hint = card.getAttribute?.('data-trenches-token-address') || binding.address;
-      if (hint && hasPosition && !hasPosition(chain, hint)) continue;
+      if (hint && hasPosition && !hasPosition(binding.chain, hint)) continue;
+      const column = trenchColumn(card, layout);
+      if (!column) continue;
+      const chain = cardChain(card, trenchCardMode(card, routeChain, column, layout));
+      if (!chain || binding.chain !== chain) continue;
+      visited.add(card);
       const evidence = cardAddressEvidence(card, chain);
       if (!evidence || (hasPosition && !hasPosition(chain, evidence.address))) continue;
       cards.set(card, { chain, address: evidence.address });
     }
     for (const card of [...positionBadgeCards]) {
-      if (!cards.has(card)) updatePositionBadge(card, null);
+      if (!cards.has(card) && !retained.has(card)) updatePositionBadge(card, null);
     }
     for (const [card, binding] of cards) {
-      if (roots?.length && !roots.some(root => root === card || card.contains?.(root) || root.contains?.(card))) continue;
       const metadata = verifiedCardMetadata(card, binding.address, binding.chain);
       const token = metadata ? { ...metadata, chain: binding.chain, address: binding.address,
         metadataVerified: true, metadataSource: 'GMGN_TRENCH' } : null;
@@ -2812,6 +3121,7 @@
     _markChartFrameReady: markChartFrameReady, _invalidateChartFrame: invalidateChartFrame,
     _clearChartTrust: clearChartTrust, _hasTrustedChart: hasTrustedChart,
     _isTrenchPage: isTrenchPage, _isCombinedTrenchPage: isCombinedTrenchPage,
+    _isCombinedTrenchCard: isCombinedTrenchCard, _hasEmbeddedCombinedTrench: hasEmbeddedCombinedTrench,
     _isTokenDetailPage: isTokenDetailPage,
     _clearTrenchSnapshots: () => trenchSnapshots.clear()
   };

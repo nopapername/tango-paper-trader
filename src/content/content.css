@@ -36,6 +36,23 @@ html.tango-paper-quick-buy-active [data-testid="quickbuy"] {
   transform: none !important;
   width: var(--tango-quick-buy-width, 100%) !important;
 }
+/* The new direct slots size independently per chain. Let a long fractional
+   preset grow past its normal size without clipping the amount or currency. */
+[data-sentry-component="TradeButtonsView"] > .BuyButton-continer.tango-native-buy-overridden[data-testid="quickbuy"] {
+  width: max-content !important;
+  min-width: var(--tango-quick-buy-width) !important;
+  max-width: 132px !important;
+}
+/* A single giant slot uses a 200px pointer even on a 144px card. Constrain
+   both the wrapper and its actual paper hit target to the padded row. */
+[data-sentry-component="TradeButtonsView"] > .BuyButton-continer.tango-native-buy-overridden[data-testid="quickbuy"][data-tango-quick-buy-size="giant"] {
+  height: min(100%, var(--tango-quick-buy-height)) !important;
+  min-height: 0 !important;
+}
+[data-sentry-component="TradeButtonsView"] > .BuyButton-continer.tango-native-buy-overridden[data-testid="quickbuy"][data-tango-quick-buy-size="giant"] > .tango-list-quick-buy {
+  height: 100% !important;
+  min-height: 0 !important;
+}
 .BuyButton-continer.tango-native-buy-overridden .tango-quick-buy-action-host,
 .BuyButton-continer.tango-native-buy-overridden .tango-quick-buy-structural-host {
   align-items: center !important;

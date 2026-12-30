@@ -508,10 +508,20 @@
       const mark = Tango.Engine.markPosition(position, undefined, view.nativePriceUsd);
       return `<tr><td class="token-cell">${esc(position.symbol || position.tokenAddress)}</td><td>${esc(view.chain.name)}</td><td>${native(position.costBasisNative, view)}</td>
         <td>${native(mark.valueNative, view)}</td><td class="${cls(mark.unrealizedPnlNative)}">${native(mark.unrealizedPnlNative, view, true)} (${Tango.Format.percent(mark.roi, lang(), true)})</td>
-        <td>${Tango.Format.usd(position.averageEntryMarketCap, lang(), true)}</td><td>${Tango.Format.usd(position.lastMarketCapUsd, lang(), true)}</td><td>${Tango.Format.duration(Date.now() - position.openedAt, lang())}</td></tr>`;
+        <td>${entryCapLabel(position)}</td><td>${Tango.Format.usd(position.lastMarketCapUsd, lang(), true)}</td><td>${Tango.Format.duration(Date.now() - position.openedAt, lang())}</td></tr>`;
     }).join('');
     return `<section class="panel card"><div class="panel-header"><h2>${t('positions')} · ${esc(view.chain.name)}</h2>${compact ? `<button class="button" data-tab="positions">${t('positions')} →</button>` : ''}</div>
       ${rows ? `<div class="table-wrap"><table><thead><tr><th>${t('token')}</th><th>${t('chain')}</th><th>${t('cost')}</th><th>${t('value')}</th><th>${t('pnl')}</th><th>${t('entryMc')}</th><th>${t('currentMc')}</th><th>${t('held')}</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty">${t('noPositions')}</div>`}</section>`;
+  }
+
+  function entryCapLabel(positionOrSale) {
+    const { cap, capEstimated } = Tango.Supply.entryMarketCap(positionOrSale);
+    return cap ? (capEstimated ? '≈' : '') + Tango.Format.usd(cap, lang(), true) : '—';
+  }
+
+  function tradeCapLabel(trade) {
+    const { cap, capEstimated } = Tango.Supply.fillMarketCap(trade);
+    return cap ? (capEstimated ? '≈' : '') + Tango.Format.usd(cap, lang(), true) : '—';
   }
 
   function historyResults(view, compact = false) {
@@ -522,11 +532,11 @@
     const offset = compact ? 0 : runtime.historyPage * HISTORY_PAGE_SIZE;
     const trades = view.trades.slice(offset, offset + (compact ? 8 : HISTORY_PAGE_SIZE));
     const valuation = (trade) => Tango.DashboardModel.hasDerivedMarketCapPrice(trade)
-      ? `${t('marketCap')} · ${Tango.Format.usd(trade.marketCapUsd, lang(), true)}`
+      ? `${t('marketCap')} · ${tradeCapLabel(trade)}`
       : Tango.Format.usd(trade.executionPriceUsd, lang());
     const rows = trades.map((trade) => `<tr><td>${formatDate(trade.executedAt)}</td><td class="token-cell">${esc(trade.symbol || trade.tokenAddress)}</td>
       <td class="${trade.side === 'BUY' ? 'up' : 'down'}">${trade.side === 'BUY' ? t('buy') : t('sell')}</td><td>${native(trade.amountNative, view)}</td><td>${valuation(trade)}</td>
-      <td>${Tango.Format.usd(trade.marketCapUsd, lang(), true)}</td><td class="${cls(trade.realizedPnlNative)}">${trade.side === 'SELL' ? native(trade.realizedPnlNative, view, true) : '—'}</td>
+      <td>${tradeCapLabel(trade)}</td><td class="${cls(trade.realizedPnlNative)}">${trade.side === 'SELL' ? native(trade.realizedPnlNative, view, true) : '—'}</td>
       <td><button class="button" data-trade-replay="${esc(trade.id)}">${label('View trades','查看买卖记录')}</button> ${trade.side === 'SELL' ? `<button class="button" data-share="${esc(trade.id)}">PNG</button> <button class="button" data-copy-share="${esc(trade.id)}">${t('copyImage')}</button>` : ''}</td></tr>`).join('');
     const pagination = compact ? '' : `<p class="muted statistics-note">${esc(t('historyCount', { count: view.trades.length }))}</p><div class="pagination"><span>${esc(t('showingTrades', { from: view.trades.length ? offset + 1 : 0, to: offset + trades.length, count: view.trades.length }))}</span>
       <button class="button" data-history-page="-1" ${runtime.historyPage === 0 ? 'disabled' : ''}>${t('previousPage')}</button>
@@ -847,8 +857,8 @@
       fitText(Tango.Format.native(trade.realizedPnlNative, view.chain.nativeSymbol, lang(), true), 70, 280, 58, 900);
       context.fillStyle = '#fff'; fitText(Tango.Format.usd(trade.realizedPnlUsd, lang()), 70, 330, 28);
       context.fillStyle = '#9ca0b3'; fitText(`${view.chain.name} · ${view.chain.nativeSymbol}`, 70, 390, 24);
-      fitText(`${t('entryMc')}  ${Tango.Format.usd(trade.entryMarketCapUsd, lang(), true)}`, 70, 435, 24);
-      fitText(`${t('exitMc')}  ${Tango.Format.usd(trade.marketCapUsd, lang(), true)}`, 70, 480, 24);
+      fitText(`${t('entryMc')}  ${entryCapLabel(trade)}`, 70, 435, 24);
+      fitText(`${t('exitMc')}  ${tradeCapLabel(trade)}`, 70, 480, 24);
       context.fillStyle = '#fff'; fitText(t('simulatedTrade'), 70, 570, 22);
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('imageExportFailed');

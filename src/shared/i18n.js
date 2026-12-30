@@ -89,6 +89,7 @@
       quoteLoading: 'Getting a paper quote…', quoteQueued: 'Paper order queued until a quote is available.',
       currentChainTrades: 'Current-chain trades',
       lastKnownPrice: 'The displayed value uses the latest exact-token paper quote available.',
+      impliedMarketCap: 'Estimated from price × total supply (FDV). Circulating market cap may differ.',
       pnlCalendar: 'PnL Calendar', positionTotal: 'Position Total', closeAll: 'Close All',
       closeAllConfirm: 'Close all paper positions?', closeAllHint: 'Each position uses its latest exact-token local quote or a clearly marked temporary paper valuation.',
       closeAllSuccess: 'All paper positions closed', calendarClearedOnReset: 'Resetting principal also clears the PnL calendar'
@@ -180,6 +181,7 @@
       quoteLoading: '正在获取模拟行情…', quoteQueued: '模拟订单已等待行情，将自动继续。',
       currentChainTrades: '当前链交易记录',
       lastKnownPrice: '当前显示值使用该链该代币最近可用的模拟行情。',
+      impliedMarketCap: '按单价 × 总供应量估算（FDV），可能与流通市值不同。',
       pnlCalendar: '盈亏日历', positionTotal: '持仓总额', closeAll: '一键清仓',
       closeAllConfirm: '确认清仓全部虚拟持仓？', closeAllHint: '逐个使用同链同代币的最近本地报价，缺失时使用明确标注的临时模拟估值。',
       closeAllSuccess: '全部虚拟持仓已清仓', calendarClearedOnReset: '重置本金会同时清空盈亏日历'
